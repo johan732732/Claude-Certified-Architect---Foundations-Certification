@@ -123,7 +123,7 @@ POST /v1/messages
     goodWhen: "Falta una región y se vuelve a encargar",
     badWhen: "El recorte dejó industrias afuera",
     good: lane([
-      send("El usuario pide el resumen del reembolso 10091: la orden, la política y un borrador. El programa llama a Claude y el coordinador parte eso en tres encargos. Ningún subagente ve el de los otros.", `user: "Summarize refund 10091: the order, the policy, and a draft reply."
+      send("El usuario pregunta por el trabajo remoto entre 2024 y 2026. El programa llama a Claude y el coordinador parte eso en papers, prensa e informes. Ningún subagente ve el de los otros.", `user: "What is the state of remote work between 2024 and 2026?"
 Task x3, same response
   researcher_papers: "remote work 2024-2026, academic"
   researcher_press: "remote work 2024-2026, press"

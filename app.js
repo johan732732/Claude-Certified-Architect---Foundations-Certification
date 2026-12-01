@@ -1903,6 +1903,14 @@
     return Array.isArray(entry) ? entry : (entry && entry.queue) || [];
   }
 
+  function takeMock(queue, body) {
+    const text = JSON.stringify(body || {});
+    const index = queue.findIndex((item) => item && typeof item.when === "string" && text.includes(item.when));
+    const next = index >= 0 ? queue.splice(index, 1)[0] : queue.shift();
+    if (next && typeof next.when === "string" && Object.prototype.hasOwnProperty.call(next, "response")) return next.response;
+    return next;
+  }
+
   function runnableExample(lessonId, model) {
     const examples = {};
     model.scenes.forEach((key) => { examples[key] = mockQueue(model.mocks[key]); });
@@ -1913,7 +1921,7 @@
     });
     const lines = [
       "// CCAR-F " + lessonId,
-      "// Nothing here calls the network. messages.create returns the next mocked response.",
+      "// Nothing here calls the network. A response tagged with `when` is returned when that text is in the request; otherwise the next one.",
       "// Run it: node ccar-f-" + lessonId + ".js",
       "// Step through it: node --inspect-brk ccar-f-" + lessonId + ".js",
       separateCase
@@ -1927,7 +1935,10 @@
       "const client = { messages: { create: async (body) => {",
       "  console.log(\"sent to Claude\", JSON.stringify(body, null, 2));",
       "  if (!__queue.length) throw new Error(\"no more mocked responses\");",
-      "  const response = __queue.shift();",
+      "  const text = JSON.stringify(body || {});",
+      "  const index = __queue.findIndex((item) => item && typeof item.when === \"string\" && text.includes(item.when));",
+      "  const next = index >= 0 ? __queue.splice(index, 1)[0] : __queue.shift();",
+      "  const response = next && typeof next.when === \"string\" && Object.prototype.hasOwnProperty.call(next, \"response\") ? next.response : next;",
       "  console.log(\"Claude returned\", JSON.stringify(response, null, 2));",
       "  return response;",
       "} } };",
@@ -1976,7 +1987,7 @@
     const client = { messages: { create: async (body) => {
       try { sent.push(JSON.parse(JSON.stringify(body))); } catch (err) { sent.push(String(body)); }
       if (!queue.length) throw new Error("no more mocked responses");
-      return queue.shift();
+      return takeMock(queue, body);
     } } };
     const tools = model.tools || {};
     function run(block) {
