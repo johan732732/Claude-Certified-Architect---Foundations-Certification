@@ -875,6 +875,18 @@ th { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: 
 .dbg-scenes { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
 .dbg-line code .dbg-note { color: #9a9084; font-style: italic; }
 .dbg-line.dbg-now code .dbg-note { color: #d9d0c4; }
+.dbg-line code .dbg-teach {
+  display: block;
+  margin: 1px 0 7px;
+  color: #e7c27a;
+  font-style: italic;
+  white-space: pre-wrap;
+}
+.dbg-line.dbg-now code .dbg-teach { color: #ffe3a3; }
+.dbg-line.dbg-has-teach { box-shadow: inset 3px 0 0 #e7c27a; }
+.dbg-line.dbg-has-teach.dbg-now { box-shadow: inset 3px 0 0 var(--accent); }
+.dbg-line.dbg-has-teach.dbg-future,
+.dbg-line.dbg-has-teach.dbg-past { opacity: 1; }
 .dbg-sent-card {
   margin: 0 0 10px;
   padding: 10px;

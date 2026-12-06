@@ -364,6 +364,8 @@
       if (!mine) next = remote || emptyProgress();
       else if (!remote) next = snapshot();
       else next = mergeProgress(loadBase(), snapshot(), remote);
+      if (!next.lessons) next.lessons = {};
+      fillStudied(next.lessons, next.answers);
       const changedLocal = stable(next) !== stable(snapshot());
       replaceProgress(next);
       localStorage.setItem(OWNER_KEY, syncSession.user.id);
@@ -573,6 +575,42 @@
 
   function readCount() {
     return C.lessons.filter((item) => state.lessons[item.id]).length;
+  }
+
+  function lessonAnswersComplete(answers, lessonId) {
+    const questions = C.questions.filter((q) => q.lesson === lessonId);
+    if (!questions.length) return false;
+    return questions.every((q) => {
+      const row = answers[q.id];
+      return Boolean(row && Array.isArray(row.picked) && row.picked.length);
+    });
+  }
+
+  // A lesson with every check question already answered is studied.
+  // A key left as "" is an explicit unmark, so it is not filled again.
+  function fillStudied(lessons, answers) {
+    const map = lessons || {};
+    let changed = false;
+    C.lessons.forEach((item) => {
+      if (Object.prototype.hasOwnProperty.call(map, item.id)) return;
+      if (!lessonAnswersComplete(answers || {}, item.id)) return;
+      map[item.id] = new Date().toISOString();
+      changed = true;
+    });
+    return changed;
+  }
+
+  function paintStudyProgress(lessonId) {
+    const ring = document.querySelector(".study-ring");
+    if (ring) ring.outerHTML = studyRing();
+    const pill = document.querySelector(".progress-pill");
+    if (pill) pill.innerHTML = tt("progressPill", { read: readCount(), due: dueCount() });
+    if (!lessonId || !state.lessons[lessonId]) return;
+    const button = document.querySelector('[data-act="mark"][data-id="' + lessonId + '"]');
+    if (!button) return;
+    button.className = "btn good";
+    button.setAttribute("aria-pressed", "true");
+    button.innerHTML = '<span class="check" aria-hidden="true">✓</span>' + tt("studied");
   }
 
   function studyRing() {
@@ -833,6 +871,7 @@
     };
     state.history.unshift(record);
     state.history = state.history.slice(0, 30);
+    fillStudied(state.lessons, state.answers);
     saveState();
     live = null;
     saveLive();
@@ -1273,7 +1312,7 @@
       : (!moreOpening && !moreBranch && flow.branch ? '<p class="small muted">' + tt("flowDone") + "</p>" : "");
     const shown = Math.min(flow.seen, openingLen) + (flow.branch ? Math.min(flow.seenBranch, branchSteps.length) : 0);
     const total = openingLen + (flow.branch ? branchSteps.length : 0);
-    return '<figure class="trace"><figcaption>' + esc(trace.title) + '</figcaption><p class="t-help">' + tt("traceHelp") + '</p>' +
+    return '<figure class="trace"><figcaption>' + esc(trace.title) + '</figcaption>' +
       '<div class="fc-run"><svg class="fc-svg" viewBox="0 0 ' + width + " " + height + '" role="img">' +
       '<defs><marker id="fc-head" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="context-stroke"/></marker></defs>' +
       edges.join("") + diamond + shapes.join("") + "</svg>" + panel + "</div>" +
@@ -1746,6 +1785,43 @@
 
   let liveDebug = null;
 
+  function codeText(line) {
+    let quote = "";
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === "/" && line[i + 1] === "/") return line.slice(0, i);
+      if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    }
+    return line;
+  }
+
+  function teachMark(line) {
+    const head = codeText(line);
+    const mark = line.slice(head.length).match(/^\s*\/\/ @([A-Za-z0-9_]+)\s*$/);
+    if (!mark) return null;
+    return { code: head.replace(/\s+$/, ""), id: mark[1] };
+  }
+
+  function teachHtml(notes, id) {
+    const text = notes && notes[id];
+    if (!text) return "";
+    return '<span class="dbg-teach">// ' + esc(tx(text)) + "</span>";
+  }
+
+  function withTeachComments(source, notes) {
+    return String(source || "").split("\n").map((line) => {
+      const mark = teachMark(line);
+      const text = mark && notes && notes[mark.id];
+      if (!text) return line;
+      return mark.code + " // " + tx(text);
+    }).join("\n");
+  }
+
   function instrument(source, readExpr) {
     const lines = source.replace(/^\n/, "").replace(/\n$/, "").split("\n");
     let paren = 0;
@@ -1754,7 +1830,7 @@
     let boundary = true;
     const out = [];
     lines.forEach((line, index) => {
-      const trimmed = line.trim();
+      const trimmed = codeText(line).trim();
       const closer = /^[})\]]+\s*;?$/.test(trimmed);
       const inFn = stack.includes("f");
       if (boundary && trimmed && !closer && !inFn) out.push("await __step(" + index + ", " + readExpr + ");");
@@ -1949,7 +2025,7 @@
       "",
       "async function main() {",
       (usesScene ? "  const scene = example;" : ""),
-      model.source.split("\n").map((line) => "  " + line).join("\n"),
+      withTeachComments(model.source, model.notes).split("\n").map((line) => "  " + line).join("\n"),
       "}",
       "",
       "main().then((value) => {",
@@ -2060,7 +2136,7 @@
       if (!keys.includes(dbg.scene)) dbg.scene = keys[0];
       const entry = raw.mocks[dbg.scene];
       const source = (entry && entry.source) || raw.source;
-      return { live: true, source: source, mocks: raw.mocks, tools: raw.tools || {}, scene: dbg.scene, scenes: keys };
+      return { live: true, source: source, mocks: raw.mocks, tools: raw.tools || {}, scene: dbg.scene, scenes: keys, notes: (C.codeNotes && C.codeNotes[lessonId]) || {} };
     }
     const keys = Object.keys(raw.scenes || {});
     if (!keys.length) return null;
@@ -2118,7 +2194,7 @@
       return '<div class="dbg-line dbg-' + mode + '"><span>' + (index + 1) + "</span><code>" + linkCode(line, known, dbg.pick) + "</code></div>";
     }).join("");
     const rows = Object.keys(known).length ? renderWatch(known, new Set(settled.focus), dbg.brace) : "";
-    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption><p class="t-help">' + tt("codeDebugHelp") + "</p>" +
+    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption>' +
       '<div class="dbg-scenes" role="tablist">' + scenes + '</div><p class="t-help">' + tt("codeSceneHelp") + "</p>" +
       '<div class="dbg-run"><div class="dbg-code" role="region">' + listing + '</div><aside class="dbg-vars"><b>' + tt("codeVars") + "</b>" +
       rows + "</aside></div>" +
@@ -2162,9 +2238,12 @@
       const sentNote = range && range.start === lineNo ? '<span class="dbg-note"> // ' + tt("codeSent") + "</span>" : "";
       const finishedRuns = (session.ran || []).slice(0, frame && frame.ranIndex || 0);
       const lastRun = finishedRuns[finishedRuns.length - 1];
-      const runNote = lastRun && line.includes("run(") ? '<span class="dbg-note"> // ' + tt("codeRan", { name: lastRun.name, value: typeof lastRun.value === "string" ? JSON.stringify(lastRun.value) : String(lastRun.value) }) + "</span>" : "";
+      const mark = teachMark(line);
+      const lessonNote = mark ? teachHtml(model.notes, mark.id) : "";
+      const shown = lessonNote ? mark.code : line;
+      const runNote = lastRun && shown.includes("run(") ? '<span class="dbg-note"> // ' + tt("codeRan", { name: lastRun.name, value: typeof lastRun.value === "string" ? JSON.stringify(lastRun.value) : String(lastRun.value) }) + "</span>" : "";
       const cycleNote = turn && lineNo === turn.header ? '<span class="dbg-note"> // ' + tt("codeTurn") + '<span class="dbg-lap">' + esc(String(turn.n)) + "</span></span>" : "";
-      return '<div class="dbg-line dbg-' + mode + '"><span>' + (lineNo + 1) + "</span><code>" + linkCode(line, frame ? frame.flat : {}, dbg.pick) + sentNote + runNote + cycleNote + "</code></div>";
+      return '<div class="dbg-line dbg-' + mode + (lessonNote ? " dbg-has-teach" : "") + '"><span>' + (lineNo + 1) + "</span><code>" + linkCode(shown, frame ? frame.flat : {}, dbg.pick) + sentNote + runNote + cycleNote + lessonNote + "</code></div>";
     }).join("");
     const rows = frame && Object.keys(frame.flat).length ? renderVarCards(frame.flat, new Set(frame.focus || []), dbg.brace, frame.done, frame.vars, dbg.fold, turn) : "";
     const previous = index > 0 ? frames[index - 1] : null;
@@ -2177,7 +2256,7 @@
       : "";
     const last = frames.length ? frames[frames.length - 1] : null;
     const finished = Boolean(last && last.done && index === frames.length - 1);
-    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption><p class="t-help">' + tt("codeDebugHelp") + "</p>" +
+    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption>' +
       sceneBar +
       '<div class="dbg-run"><div class="dbg-code" role="region">' + listing + '</div><aside class="dbg-vars"><b>' + tt("codeVars") + "</b>" +
       sentCard + rows + "</aside></div>" +
@@ -2218,7 +2297,7 @@
       if (dbg.line === end) (row.focus || []).forEach((key) => focus.add(key));
     });
     const rows = Object.keys(vars).length ? renderWatch(vars, focus, dbg.brace) : "";
-    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption><p class="t-help">' + tt("codeDebugHelp") + "</p>" +
+    return '<figure class="debug"><figcaption>' + tt("codeDebug") + '</figcaption>' +
       '<div class="dbg-run"><div class="dbg-code" role="region">' + listing + '</div><aside class="dbg-vars"><b>' + tt("codeVars") + "</b>" +
       rows + "</aside></div>" +
       '<div class="fc-controls"><button type="button" class="btn secondary" data-act="dbg-back"' + (dbg.line > 0 ? "" : " disabled") + ">" + tt("flowBack") + "</button>" +
@@ -2992,8 +3071,10 @@
     }
     if (act === "mark") {
       const id = node.dataset.id;
-      if (state.lessons[id]) delete state.lessons[id];
-      else state.lessons[id] = new Date().toISOString();
+      if (state.lessons[id]) {
+        if (lessonAnswersComplete(state.answers, id)) state.lessons[id] = "";
+        else delete state.lessons[id];
+      } else state.lessons[id] = new Date().toISOString();
       saveState();
       render();
       return;
@@ -3027,9 +3108,10 @@
       ui.check.shown[id] = true;
       rememberNote(id, ui.check.notes[id]);
       recordAnswer(id, picked, ui.check.confidence[id]);
-      state.lessons[ui.check.lesson] = state.lessons[ui.check.lesson] || new Date().toISOString();
+      const marked = fillStudied(state.lessons, state.answers);
       saveState();
       refreshLessonCheck();
+      if (marked) paintStudyProgress(ui.check.lesson);
       return;
     }
     if (act === "miss-dismiss") {
@@ -3084,6 +3166,7 @@
           delete choiceOrders[q.id];
           if (state.answers) delete state.answers[q.id];
         });
+        if (state.lessons[lessonId] === "") delete state.lessons[lessonId];
         saveState();
       }
       ui.check = null;
@@ -3440,6 +3523,7 @@
   });
 
   if (!location.hash) location.hash = "#/inicio";
+  if (fillStudied(state.lessons, state.answers)) saveState();
   render();
   bootSync();
 })();

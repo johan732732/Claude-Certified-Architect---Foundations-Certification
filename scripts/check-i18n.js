@@ -200,6 +200,28 @@ if (firstEnglish !== -1 && lastSpanish > firstEnglish) {
 }
 if (scripts[scripts.length - 1] !== "app.js") fail("app.js tiene que ser el último script de index.html.");
 
+if (C && C.runs && C.codeNotes) {
+  Object.keys(C.runs).forEach((id) => {
+    const ids = new Set();
+    const marked = /\/\/ @([A-Za-z0-9_]+)/g;
+    const blob = JSON.stringify(C.runs[id]);
+    let match;
+    while ((match = marked.exec(blob))) ids.add(match[1]);
+    const notes = C.codeNotes[id] || {};
+    if (!ids.size) fail("El ejemplo " + id + " no marca el concepto de la lección en el código.");
+    ids.forEach((key) => {
+      if (!notes[key]) fail("El ejemplo " + id + " marca // @" + key + " y no tiene la frase que lo explica.");
+    });
+    Object.keys(notes).forEach((key) => {
+      if (!ids.has(key)) fail("La nota " + id + "." + key + " no aparece en el código.");
+      if (!String(notes[key] || "").trim()) fail("La nota " + id + "." + key + " está vacía.");
+    });
+  });
+  Object.keys(C.codeNotes).filter((id) => !C.runs[id]).forEach((id) => {
+    fail("Hay notas de código para " + id + " y esa lección no tiene ejemplo.");
+  });
+}
+
 if (failures.length) {
   console.error("Fallaron " + failures.length + " comprobaciones de idioma:\n");
   failures.forEach((message) => console.error("- " + message));
