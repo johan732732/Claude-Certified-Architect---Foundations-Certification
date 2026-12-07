@@ -670,6 +670,66 @@
     return { total: total, done: done, left: total - done };
   }
 
+  // Where you stand inside the current domain (section 1 = d1, etc.).
+  function sectionProgress(item) {
+    const peers = C.lessons.filter((row) => row.domain === item.domain);
+    const at = peers.findIndex((row) => row.id === item.id) + 1;
+    const total = peers.length || 1;
+    const after = Math.max(0, total - at);
+    const leftIncl = after + 1;
+    const pctDone = Math.round((100 * at) / total);
+    const pctLeft = Math.round((100 * after) / total);
+    const minutesLeft = peers.slice(at - 1).reduce((sum, row) => sum + row.minutes, 0);
+    const domainIndex = C.domains.findIndex((row) => row.id === item.domain);
+    const nextDomain = domainIndex >= 0 ? C.domains[domainIndex + 1] : null;
+    let feel = "sectionFeelLess";
+    if (at <= 1) feel = "sectionFeelStart";
+    else if (after === 0) feel = "sectionFeelLast";
+    else if (pctDone < 50) feel = "sectionFeelMost";
+    else if (pctDone === 50) feel = "sectionFeelHalf";
+    return {
+      domain: domain(item.domain),
+      at: at,
+      total: total,
+      after: after,
+      leftIncl: leftIncl,
+      pctDone: pctDone,
+      pctLeft: pctLeft,
+      minutesLeft: minutesLeft,
+      nextDomain: nextDomain,
+      feel: feel,
+    };
+  }
+
+  function sectionMeter(item) {
+    const progress = sectionProgress(item);
+    const d = progress.domain;
+    if (!d) return "";
+    const trail = progress.after === 0
+      ? (progress.nextDomain
+        ? tt("sectionTrailLast", { n: d.n, next: progress.nextDomain.n })
+        : tt("sectionTrailCourse"))
+      : (progress.nextDomain
+        ? tt("sectionTrail", {
+          left: progress.after,
+          n: d.n,
+          next: progress.nextDomain.n,
+          time: formatStudy(progress.minutesLeft),
+        })
+        : tt("sectionTrailEnd", {
+          left: progress.after,
+          n: d.n,
+          time: formatStudy(progress.minutesLeft),
+        }));
+    return '<div class="section-meter" style="--section:' + domainStripe(d.id) + '">' +
+      '<div class="section-meter-top"><span>' + tt("sectionPos", { n: d.n, at: progress.at, total: progress.total }) +
+      '</span><strong>' + tt(progress.feel) + '</strong></div>' +
+      '<div class="section-meter-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + progress.total +
+      '" aria-valuenow="' + progress.at + '" aria-label="' + tt("sectionPos", { n: d.n, at: progress.at, total: progress.total }) +
+      '"><i style="width:' + progress.pctDone + '%"></i></div>' +
+      '<p class="small muted">' + trail + "</p></div>";
+  }
+
   function paceBox(pace) {
     return '<section class="pace"><p class="kicker">' + tt("paceKicker") + '</p><div class="pace-nums"><div><b>' +
       formatStudy(pace.done) + '</b><span>' + tt("paceDone") + '</span></div><div><b>' +
@@ -2365,7 +2425,7 @@
     shell(
       tx(item.title),
       '<p class="kicker">' + esc(d.name) + " · " + tt("minutes", { n: item.minutes }) + "</p><h1>" +
-        esc(item.id) + " · " + esc(item.title) + '</h1>' + steps + '<div class="prose">' +
+        esc(item.id) + " · " + esc(item.title) + '</h1>' + sectionMeter(item) + steps + '<div class="prose">' +
         '<div class="goals"><strong>' + tt("goals") + "</strong><ul>" + item.objectives.map((row) => "<li>" + esc(row) + "</li>").join("") + "</ul></div>" +
         stepTitle(1, sections[0]) +
         renderBlocks(item.blocks.slice(0, split)) +

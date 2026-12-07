@@ -1015,6 +1015,48 @@ th { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: 
 .fc-controls .small { color: var(--muted); }
 .d-test { padding: 5px 11px; font-size: 13px; white-space: nowrap; }
 .d-help { margin: -4px 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.section-meter {
+  margin: 8px 0 14px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  border-left: 4px solid var(--section, var(--accent));
+}
+.section-meter-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-bottom: 8px;
+}
+.section-meter-top span {
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.section-meter-top strong {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.section-meter-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+.section-meter-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--section, var(--accent));
+  min-width: 0;
+}
+.section-meter > .small {
+  margin: 8px 0 0;
+}
 .lesson-steps {
   display: flex;
   flex-wrap: wrap;
