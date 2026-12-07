@@ -107,7 +107,7 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       ask("¿Los tool results de la sesión todavía describen el código?", null, [
-        path("Sí", "claude --resume billing-refactor. Se sigue desde esa conversación.", "good", "next"),
+        path("Sí", "messages.create con el historial previo. Se sigue desde esa conversación.", "good", "next"),
         path("No: alguien reescribió el módulo", "Sesión nueva. Entra un resumen de las decisiones que siguen en pie, sin los results viejos.", "bad", "end"),
       ]),
       ask("¿Cambiaron archivos desde el análisis?", null, [
@@ -115,7 +115,7 @@ CCARF.diagrams = {
         path("No cambió nada", "Se sigue con el contexto cargado.", "good", "end"),
       ]),
       ask("¿Hay que probar dos diseños desde el mismo análisis?", null, [
-        path("Sí", "fork_session abre una rama y deja la sesión original intacta. No sustituye a un subagente.", "accent", "end"),
+        path("Sí", "Un segundo messages.create desde el mismo historial. La rama original no se pisa.", "accent", "end"),
       ]),
     ],
   },
@@ -166,16 +166,16 @@ CCARF.diagrams = {
     title: "Qué lee Claude Code al conectar los servidores",
     layout: "program",
     steps: [
-      step("Leer los servidores del equipo", ".mcp.json -> { github: { token: '${GITHUB_TOKEN}' } }", "El archivo se commitea. El secreto queda en el entorno de cada persona."),
+      step("Leer los servidores del equipo", ".mcp.json -> { jira: { env: { JIRA_TOKEN: '${JIRA_TOKEN}' } } }", "El archivo se commitea. El secreto queda en el entorno de cada persona."),
       step("Leer los servidores de esta persona", "~/.claude.json", "Pruebas y servidores personales no entran al repo."),
       step("Al conectar, descubrir todas las tools", "tools = union(servidores)", "Quedan disponibles a la vez. El total importa."),
       ask("¿La integración ya existe, como Jira?", null, [
         path("Sí", "Se usa el servidor de la comunidad.", "good", "end"),
         path("El flujo es solo de este equipo", "Ahí se escribe un servidor custom.", "accent", "end"),
       ]),
-      ask("¿Hace falta el catálogo o una acción?", null, [
-        path("Catálogo", "Se lee un resource: issues, docs, esquema.", "accent", "end"),
-        path("Acción", "Se llama una tool. Si su descripción es una línea, el agente puede ignorarla y usar Grep.", "warn", "end"),
+      ask("¿La tool de Jira se distingue de Grep?", null, [
+        path("search_issues describe claves y resúmenes", "El modelo la elige cuando el dato vive en Jira.", "good", "end"),
+        path("Solo jira_search: Search Jira.", "Grep en el repo parece más obvio y no encuentra PROJ-14.", "bad", "end"),
       ]),
     ],
   },
@@ -244,8 +244,8 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       ask("¿El cambio toca muchos archivos o el diseño sigue abierto?", null, [
-        path("Migración de más de 45 archivos, o dos formas de integrar", "Entra plan mode. El Explore subagent devuelve el mapa y el chat no se llena de listas.", "accent", "next"),
-        path("Un bug de un archivo, con el stack trace claro", "Se edita directo. Un plan aquí solo agrega demora.", "good", "end"),
+        path("Migración con dos opciones aún abiertas", "system pide plan; la respuesta es texto, no edit_file.", "accent", "next"),
+        path("Un bug de un archivo, con el stack trace claro", "edit_file en la primera create. Un plan aquí solo agrega demora.", "good", "end"),
       ]),
       step("Con el plan cerrado, implementar", "Ejecución directa de lo que ya se decidió", "Empezar a editar la migración antes de este paso obliga a deshacer cuando aparece un servicio que compartía el tipo."),
     ],
@@ -273,11 +273,11 @@ CCARF.diagrams = {
     title: "El job de CI, paso a paso",
     layout: "program",
     steps: [
-      step("El workflow llama a Claude sin teclado", "claude -p --output-format json --json-schema schema.json", "Sin -p, Claude pregunta qué archivo mirar y el job se queda esperando."),
-      step("Un programa lee el JSON y comenta el pull request", "for hallazgo in json: comentar(pr, hallazgo.linea)"),
-      ask("¿Qué instancia revisa el parche?", null, [
-        path("La misma sesión que lo escribió", "Conserva su razonamiento y pasa por alto su propio fallo.", "bad", "end"),
-        path("Una instancia nueva", "No arrastra ese razonamiento.", "good", "next"),
+      step("El workflow llama a la API sin teclado", "tool_choice: report_findings + input_schema", "Sin forzar tool, el modelo pregunta qué archivo mirar y el job se queda esperando."),
+      step("Un programa lee el tool_use y comenta el pull request", "for hallazgo in report.input.findings: comentar(pr, hallazgo)"),
+      ask("¿El revisor puede hacer preguntas?", null, [
+        path("Sí, stop_reason end_turn con texto", "El job lanza error: nadie responde.", "bad", "end"),
+        path("No: obliga report_findings", "Otro programa lee findings sin interpretar prosa.", "good", "next"),
       ]),
       step("En el commit siguiente, el prompt trae lo ya dicho", "hallazgos_previos + 'reporta solo lo nuevo o lo que sigue abierto'"),
       step("Si el job genera tests, adjunta los que ya existen", "Así no propone escenarios cubiertos."),
@@ -329,7 +329,7 @@ CCARF.diagrams = {
     title: "Validar y decidir si se reintenta",
     layout: "program",
     steps: [
-      step("Extraer y pasar el validador de forma", "Pydantic rechaza una fecha que no es AAAA-MM-DD", "La forma la mira el validador. El sentido, el código de después."),
+      step("Extraer con save_invoice y validar la fecha", "dateExists = Date.UTC(year, month - 1, day)", "Date.UTC: 2026-02-31 no existe. El código rechaza la forma y devuelve tool_result is_error."),
       ask("¿Por qué falló?", null, [
         path("Formato, y el dato sí está en el documento", "Retry con tres cosas: el documento, la extracción fallida y el error concreto. '9 de marzo' pasa a 2026-03-09.", "good", "end"),
         path("La suma no cuadra y los números están", "Se comparan calculated_total y stated_total. Si difieren, se marca el registro. conflict_detected si dos fuentes chocan.", "warn", "end"),
@@ -342,15 +342,15 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       ask("¿Alguien está esperando este resultado para seguir?", null, [
-        path("Sí: el check bloquea un merge", "Llamada síncrona. Un batch puede tardar hasta 24 h y no tiene plazo.", "good", "end"),
-        path("No: es el informe de la noche", "Sigue hacia Message Batches.", "accent", "next"),
+        path("Sí: el check bloquea un merge", "client.messages.create síncrono. Un lote de noche puede tardar hasta 24 h.", "good", "end"),
+        path("No: son 2.000 facturas de madrugada", "Se arma un arreglo batch con custom_id por documento.", "accent", "next"),
       ]),
       ask("¿Esta request necesita varias vueltas de tools?", null, [
-        path("Sí", "El batch no las encadena dentro de una request. Se queda en síncrono.", "warn", "end"),
-        path("No", "Se manda el lote. Cuesta 50 % respecto de la llamada síncrona.", "good", "next"),
+        path("Sí", "El lote no encadena tools dentro de una sola request. Se queda en síncrono.", "warn", "end"),
+        path("No", "batchSize cuenta filas; por la mañana failed y nextBatchSize.", "good", "next"),
       ]),
-      step("Identificar cada documento y probar antes", "custom_id = nombre_de_archivo\nprobar(prompt, muestra_de_20)"),
-      step("Reenviar solo lo que falló", "reenviar(custom_ids_fallidos)", "Si no cabía en el contexto, ese documento se parte y se manda de nuevo."),
+      step("Identificar cada documento", "custom_id = invoice-10418\nparams.messages = extract prompt"),
+      step("Reenviar solo lo que falló", "nextBatch = failed.map(custom_id)", "No se reenvían las 2.000 por doce errores."),
       step("Si el tope es 30 horas, no se espera al lote único", "Cada lote puede tardar 24 h. Se envía uno cada 4 h. Peor caso: 4 de espera más 24 de proceso."),
     ],
   },
@@ -359,12 +359,11 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       ask("¿La instancia que escribió el parche es la que lo revisa?", null, [
-        path("Sí, aunque el prompt diga que sea minuciosa", "Recuerda por qué lo escribió y defiende ese fallo.", "bad", "end"),
-        path("No: se abre otra instancia", "No tiene ese razonamiento. Sigue.", "good", "next"),
+        path("Sí: messages incluye el historial de autoría", "sameSession: recuerda el límite y da por bueno el parche.", "bad", "end"),
+        path("No: messages solo trae el diff", "freshSession: no arrastra ese razonamiento.", "good", "next"),
       ]),
-      step("Primer pase, un archivo por vez", "hallazgos_locales = [revisar(archivo) for archivo in diff]", "Cada hallazgo entra en un schema, con una confianza."),
-      step("Segundo pase, solo lo que cruza", "revisar_integracion(hallazgos_locales)", "Busca datos que salen de un archivo y entran en otro."),
-      step("Enrutar con esa confianza", "Un pull request que bloquea el merge usa llamadas síncronas. Lo nocturno puede ir en batch."),
+      step("Misma consigna, distinto historial", "same = create(history + diff); fresh = create([diff])", "No es un segundo pase con schema de confianza: es con o sin memoria de quién escribió."),
+      step("Comparar sameSession y freshSession", "El fallo del límite aparece solo en la sesión nueva.", "Pedir minuciosidad a la autora no sustituye a otra instancia."),
     ],
   },
   "5.1": {
@@ -385,17 +384,16 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       step("Leer el mensaje", "La confianza que el modelo se asigna y el tono del cliente no entran en las preguntas."),
-      ask("¿Pide una persona?", null, [
-        path("“Pásame con alguien”", "Se escala en ese momento. No se sigue investigando.", "good", "end"),
-        path("No lo pidió", "Se mira la política.", "accent", "next"),
+      ask("¿search_customer devolvió más de una cuenta?", null, [
+        path("Dos correos para Juan Garcia", "Se pide cuál es el suyo. No se cancela hasta confirmar.", "good", "end"),
+        path("Se elige el primero", "Se cancela la cuenta equivocada o se inventa una excepción.", "bad", "end"),
       ]),
       ask("¿La política cubre lo que pide?", null, [
-        path("Quiere el precio de un competidor y la política solo habla del propio sitio", "Se escala diciendo que la política no cubre el caso. No se redacta una excepción.", "warn", "end"),
-        path("Sí está cubierto", "Se sigue.", "good", "next"),
+        path("Precio de competidor y la política solo habla del propio sitio", "escalate_to_human con el hueco. No se redacta una excepción.", "warn", "end"),
+        path("Sí está cubierto", "Se sigue con el trámite.", "good", "end"),
       ]),
-      ask("¿La búsqueda devolvió más de una ficha?", null, [
-        path("Dos clientes llamadas Ana", "Se pide el correo o el número de pedido. No se elige la primera.", "accent", "end"),
-        path("Una sola, y el agente sabe hacer el trámite", "Se resuelve, aunque el mensaje venga furioso. Si insiste en una persona, ahí se escala.", "good", "end"),
+      ask("¿Pide una persona?", null, [
+        path("“Pásame con alguien”", "Se escala en ese momento.", "accent", "end"),
       ]),
     ],
   },
@@ -417,7 +415,7 @@ CCARF.diagrams = {
     title: "Dónde se guarda lo encontrado para poder seguir",
     layout: "program",
     steps: [
-      step("Cada hallazgo concreto se escribe fuera del chat", "scratchpad.write('store = src/billing/store.ts')", "Así, una hora después, la respuesta cita esa clase y no 'lo que se suele hacer en React'."),
+      step("Cada hallazgo concreto se escribe fuera del chat", "scratchpad + manifest pegados en el user message", "En el producto es scratchpad.write; en la API, el texto viaja en messages."),
       step("Una pregunta larga se manda a un subagente", "resumen = subagente('tests del reembolso')", "El agente principal se queda la coordinación."),
       step("Al cerrar la fase, ese resumen abre la siguiente", "contexto_fase_2 = resumen_fase_1"),
       step("Cada agente exporta su estado", "manifest.write(agente, estado)"),
@@ -431,7 +429,8 @@ CCARF.diagrams = {
     title: "Antes de saltarse a la persona que revisa",
     layout: "program",
     steps: [
-      step("Medir por segmento, no solo el total", "acierto(proveedor_B)  # el global puede decir 97 % y este 70 %"),
+      step("Medir por segmento, no solo el total", "measured: vendor B invoices accuracy 0.7"),
+      step("Cada documento: report_extraction en un bucle", "for id in docs: client.messages.create + tool_choice"),
       step("Calibrar el umbral con documentos ya etiquetados", "umbral[campo] = comparar(confianza_del_modelo, etiqueta_humana)"),
       step("Muestrear lo que el modelo marcó con confianza alta", "muestra estratificada por tipo de documento, al azar dentro de cada tipo"),
       ask("¿Esta extracción cruza el umbral y el segmento ya se midió?", null, [
@@ -445,7 +444,8 @@ CCARF.diagrams = {
     title: "De la fuente al informe, sin soltar el vínculo",
     layout: "program",
     steps: [
-      step("El subagente devuelve la afirmación con su origen", "{ claim: '12 USD por caja', source: 'Catálogo 2026, tabla 2', fecha: '2026-03-01' }"),
+      step("Las fuentes van en el prompt con nombre y fecha", "system: cita cada cifra o di que falta"),
+      step("Una create puede sustituir al subagente en el ejemplo", "{ claim, source, date } en user content"),
       step("La síntesis copia el vínculo, no solo la frase", "Si se queda 'el precio es 12 USD', nadie puede volver a la tabla."),
       ask("¿Otra fuente creíble dice otra cifra?", null, [
         path("9 USD en un informe de 2022", "Se guardan las dos, con fecha. El coordinador reconcilia. Puede ser un cambio en el tiempo, no un error.", "warn", "next"),

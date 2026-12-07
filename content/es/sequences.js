@@ -102,7 +102,7 @@ CCARF.sequences = {
       { from: "C", to: "S", text: "Write the report on remote work in 2024. Include the academic papers." },
       { from: "S", to: "C", text: "timeout", back: true },
       { from: "C", to: "S", text: "la misma consulta, una vez" },
-      { from: "S", to: "C", text: "timeout, parciales y una alternativa", back: true },
+      { from: "S", to: "C", text: "packet: timeout, query, partial, alternative", back: true },
       { from: "C", to: "O", text: "sigan: no se cancela el informe" },
       { from: "O", to: "C", text: "prensa e informes de empresas", back: true },
     ],

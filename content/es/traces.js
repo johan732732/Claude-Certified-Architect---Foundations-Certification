@@ -265,24 +265,48 @@ tool_use process_refund { amount: 620 }`),
   "1.6": {
     title: "Partir el trabajo antes de abrir el repo",
     fork: "¿Los pasos se conocen antes de abrir el repo?",
-    askAfter: 0,
+    askAfter: 3,
     goodWhen: "Un pase por archivo y otro para lo que cruza",
     badWhen: "Una cadena fija sobre un legado que nadie miró",
     good: lane([
-      send("Piden revisar el cambio: un archivo por vez y después lo que cruza entre ellos. Todavía no se abre el repo.", `user: "Review this change. Look at each file, then at what crosses between them."
-task: not started
-repo: not opened`),
-      send("La revisión es predecible: se sabe qué mirar. Cada archivo va en su pase.", `pass 1, one file at a time:
-  review(src/invoice.ts) -> local bugs
-  review(src/tax.ts) -> local bugs`),
-      act("El segundo pase no relee los archivos. Lee solo los hallazgos y busca lo que cruza.", `pass 2:
-  input: findings from pass 1
-  look for: data that leaves one file and enters another`),
-      back("Un encargo abierto no trae esa lista. El primer paso es el mapa, y el plan se reescribe cuando aparece una dependencia.", `task: "add tests to this legacy repo"
-step 1: map the tree
-step 2: mark what is used most
-step 3: rewrite the plan, a dependency was not on the map`),
-      stop("Tarea predecible: pipeline. Tarea abierta: plan que se adapta."),
+      send("Piden revisar el cambio: un archivo por vez y después lo que cruza entre ellos.", `user: "Review this change. Look at each file, then at what crosses between them."
+files:
+  src/invoice.ts
+  src/tax.ts`),
+      send("La revisión es predecible. Cada archivo va en su propia llamada.", `POST /v1/messages
+{
+  "max_tokens": 512,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Review only this file for local bugs:\\n..."
+    }
+  ]
+}
+# repeat for each file in the loop`),
+      back("El primer pase encuentra el bug local del string.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Local: order.amount is a string, but tax() expects a number." }
+  ]
+}`),
+      send("El segundo pase no relee los archivos. Solo los hallazgos.", `POST /v1/messages
+{
+  "max_tokens": 512,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Now check what crosses between these files:\\ninvoice.ts: ...\\ntax.ts: ..."
+    }
+  ]
+}`),
+      back("Lo que cruza archivos aparece en el encadenamiento.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Across the files: tax() receives a string from invoice.ts..." }
+  ]
+}`),
+      stop("Tarea predecible: un pase por archivo y encadenamiento. Tarea abierta: while con list_tree/read_file hasta que el plan quede escrito."),
     ]),
     bad: lane([
       send("Al legado desconocido se le impone una cadena escrita el día anterior.", `fixed chain:
@@ -296,32 +320,52 @@ repo: no service layer`),
   "1.7": {
     title: "Retomar billing-refactor",
     fork: "¿Los tool results todavía describen el código?",
-    askAfter: 0,
+    askAfter: 1,
     goodWhen: "Se reanuda y se nombra el archivo que cambió",
     badWhen: "Se reanuda sin decir que el módulo cambió",
     good: lane([
-      send("Piden reanudar billing-refactor y avisan que src/invoice.ts cambió desde el lunes.", `user: "Resume billing-refactor. src/invoice.ts changed since Monday."
-claude --resume billing-refactor
-user: "src/invoice.ts changed since Monday. Reread that file and continue the plan."`),
-      back("Claude relee ese archivo, no el repositorio entero.", `{
-  "stop_reason": "tool_use",
-  "content": [
-    { "type": "tool_use", "name": "Read", "input": { "path": "src/invoice.ts" } }
+      send("Piden reanudar billing-refactor y avisan que src/invoice.ts cambió desde el lunes. El historial viaja en messages.", `POST /v1/messages
+{
+  "max_tokens": 1024,
+  "messages": [
+    { "role": "user", "content": "Analyze billing-refactor. Keep the plan." },
+    { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_17a", "name": "read_file", "input": { "path": "src/invoice.ts" } }] },
+    { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_17a", "content": "export function charge(order) { return String(order.total); }" }] },
+    { "role": "assistant", "content": [{ "type": "text", "text": "Keep parsing the string that charge() returns." }] },
+    { "role": "user", "content": "Resume billing-refactor. src/invoice.ts changed since Monday." }
   ]
 }`),
-      act("Para probar dos diseños sin perder el análisis, se abre una rama y la sesión original queda intacta.", `fork_session("billing-refactor")
-  branch A: keep the current design
-  original: untouched`),
+      back("La respuesta nombra releer ese archivo antes de seguir el plan.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "charge() changed since Monday. Read src/invoice.ts again before you keep the plan." }
+  ]
+}`),
+      act("Para probar otro diseño sin perder el análisis, un segundo messages.create sale del mismo historial.", `POST /v1/messages
+messages: session + "Compare a second design: round in the database."`),
+      back("La rama alternativa queda aparte. La sesión original no se pisa.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Design B: round in the database, and leave invoice.ts as it is." }
+  ]
+}`),
       stop("Se sigue con el contexto que todavía es verdad, más el archivo que se movió."),
     ]),
     bad: lane([
-      send("Alguien reescribió el módulo y la sesión se reanuda “porque es más rápido”, sin decir el cambio.", `claude --resume billing-refactor
-# payments.ts now returns a number, not a string
-# the message does not say so`),
-      back("Los tool_result viejos siguen en el historial y el modelo los trata como vigentes.", `old tool_result:
-  payments.charge -> string
-proposal: "keep parsing the string"`),
-      fail("El juicio queda contaminado. Tocaba una sesión nueva, con un resumen de las decisiones que siguen en pie y sin esos results."),
+      send("La sesión se reanuda “porque es más rápido”, sin decir que el archivo cambió.", `POST /v1/messages
+{
+  "messages": [
+    ...,
+    { "role": "user", "content": "Resume billing-refactor. It is faster than starting over." }
+  ]
+}`),
+      back("Los tool_result viejos siguen en el historial y el modelo repite el plan anterior.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Keep parsing the string that charge() returns." }
+  ]
+}`),
+      fail("El juicio queda contaminado. Tocaba nombrar el archivo que cambió o empezar sesión nueva con un resumen de decisiones vigentes."),
     ]),
   },
   "2.1": {
@@ -364,29 +408,52 @@ tool_use: analyze_content`),
   "2.2": {
     title: "El objeto de error, no una frase",
     fork: "¿Cómo vuelve el fallo?",
+    askAfter: 2,
     goodWhen: "Con categoría e isRetryable",
-    badWhen: "Como una lista vacía",
+    badWhen: "Operation failed, sin categoría",
     good: lane([
       send("El usuario pregunta el estado del pago del 10091.", `user: "What is the payment status for order 10091?"
-tool_use get_payment { order_id: "10091" }`),
-      back("El servicio no contesta. La tool no esconde eso en una lista vacía.", `tool_result:
-  isError: true
-  errorCategory: transient
-  isRetryable: true
-  description: "timeout, retry the same call once"`),
-      act("Se repite la misma llamada. La segunda vez el pago está.", `get_payment { order_id: "10091" }
--> { status: "issued", amount: 48.20 }`),
-      back("Otro caso: no hay permiso. No se reintenta.", `isError: true
-errorCategory: permission
-isRetryable: false
-description: "no access to the refunds folder"`),
+POST /v1/messages
+{
+  "tools": [{ "name": "get_payment" }],
+  "messages": [{ "role": "user", "content": "..." }]
+}`),
+      back("La primera llamada pide get_payment.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "id": "toolu_22a", "name": "get_payment", "input": { "order_id": "10091" } }
+  ]
+}`),
+      act("El servicio hace timeout. El tool_result es un objeto estructurado, no una lista vacía.", `tool_result toolu_22a:
+{
+  "isError": true,
+  "errorCategory": "transient",
+  "isRetryable": true,
+  "description": "Payment service timed out. Retry the same request once."
+}`),
+      send("El historial crece y se vuelve a llamar con las mismas tools.", `POST /v1/messages
+messages += assistant + tool_result
+# second client.messages.create`),
+      back("El modelo reintenta get_payment y el pago ya está.", `tool_use: get_payment { order_id: "10091" }
+tool_result: { "status": "issued", "amount": 48.2 }`),
+      back("La tercera llamada cierra con texto para el usuario.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Payment for 10091 was issued: 48.20 USD." }
+  ]
+}`),
       stop("transient se reintenta. validation se corrige y se llama distinto. permission y business se explican, no se repiten."),
     ]),
     bad: lane([
-      back("La búsqueda hizo timeout y alguien devolvió una lista vacía.", `search("remote work papers") -> timeout
-tool_result: []
-isError: false`),
-      fail("El informe dice que no hay papers. Un [] de verdad es una búsqueda que corrió y no encontró filas. “Operation failed”, sin categoría, deja al agente sin saber si reintentar."),
+      send("El timeout vuelve como una frase suelta.", `tool_result toolu_22c:
+{ "error": "Operation failed" }`),
+      back("Sin categoría, el modelo no reintenta y contesta que no sabe.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "The payment status is unknown." }
+  ]
+}`),
+      fail("Operation failed no dice si el fallo es transitorio, de permiso o de negocio. Una lista vacía con isError false tampoco es lo mismo que un timeout."),
     ]),
   },
   "2.3": {
@@ -439,193 +506,245 @@ load_document(url):
   },
   "2.4": {
     title: "Lo que queda en git y lo que vuelve de Jira",
-    fork: "¿El token viaja en el archivo del repo?",
-    askAfter: 0,
-    goodWhen: "El archivo guarda ${GITHUB_TOKEN} y Jira es de comunidad",
-    badWhen: "El secreto queda en git",
+    fork: "¿La descripción de search_issues gana a Grep?",
+    askAfter: 1,
+    goodWhen: "JIRA_TOKEN como ${JIRA_TOKEN} y search_issues",
+    badWhen: "Grep en el repo",
     good: lane([
-      send("Preguntan qué hay abierto en Jira por el reembolso duplicado del 10091. El repo declara el servidor y el token no va en el archivo.", `user: "What is open in Jira for the duplicate refund on 10091?"
+      send("Preguntan qué hay abierto en Jira por el reembolso duplicado del 10091.", `user: "What is open in Jira for the duplicate refund on 10091?"
 .mcp.json
-github:
-  token: "\${GITHUB_TOKEN}"
-# committed
-# each person exports GITHUB_TOKEN locally`),
-      back("Jira es una integración que ya existe, así que se usa el servidor de la comunidad. El resource trae el catálogo sin gastar una tool.", `resource jira.list_open_issues ->
-  - PROJ-14 "Refund duplicate on 10091"
-  - PROJ-15 "Address change stuck"`),
-      act("La descripción dice qué devuelve, y el agente la prefiere frente a Grep cuando el dato vive en Jira.", `tool search_issues
-description: "Returns open Jira issues with key, summary, and status. Use this instead of Grep when the fact lives in Jira."
--> PROJ-14`),
-      stop("Un experimento personal va en ~/.claude.json, no en el archivo del equipo."),
+mcpServers:
+  jira:
+    env:
+      JIRA_TOKEN: "\${JIRA_TOKEN}"`),
+      back("El modelo elige search_issues por la descripción, no Grep.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "id": "toolu_24a", "name": "search_issues", "input": { "query": "refund duplicate 10091" } }
+  ]
+}`),
+      act("Se pega el tool_result y se llama otra vez para sintetizar.", `tool_result:
+[{"key":"PROJ-14","summary":"Refund duplicate on 10091","status":"Open"}]
+POST /v1/messages # with full history`),
+      back("La respuesta cita el ticket abierto.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "PROJ-14 is open: refund duplicate on 10091." }
+  ]
+}`),
+      stop("Un experimento personal va en ~/.claude.json. El secreto no se commitea."),
     ]),
     bad: lane([
-      send("El secreto queda en el archivo que se commitea, y un servidor a medias entra al proyecto.", `.mcp.json
-github:
-  token: "ghp_live_secret"
-experimental-jira:
-  url: "http://localhost:9999"`),
-      back("Quien clona se lleva la credencial. La tool de una línea pierde contra Grep.", `tool jira_search
-description: "Search Jira."
-agent chooses Grep, even though the issue is in Jira`),
-      fail("Además se construye un servidor custom para el Jira de siempre, cuando uno de comunidad ya cubre ese flujo."),
+      send("En el menú hay Grep y una descripción vaga de Jira.", `tools:
+  - Grep
+  - jira_search: "Search Jira."`),
+      back("El modelo busca en el repo y no encuentra el ticket.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "Grep", "input": { "pattern": "10091" } }
+  ]
+}
+tool_result: "no matches in the repo"`),
+      fail("El dato vive en Jira, no en git. Sin descripción que lo diga, Grep parece la opción obvia."),
     ]),
   },
   "2.5": {
     title: "Encontrar processRefund y cambiar un return",
     fork: "¿El texto del Edit aparece una sola vez?",
-    goodWhen: "El ancla es única y Edit la usa",
-    badWhen: "return null está en seis funciones",
+    askAfter: 3,
+    goodWhen: "grep, read_file, edit_file en un while",
+    badWhen: "old_string no es único",
     good: lane([
-      send("Piden encontrar processRefund y cambiar el return del reembolso que falta. Se busca un texto, no un nombre de archivo.", `user: "Find processRefund and change the return that means the refund is missing."
-Grep "processRefund"
-include: "**/*.ts"`),
-      back("Aparecen tres archivos. Se abre el que define la función y se siguen sus imports.", `src/billing/refund.ts
-src/api/routes.ts
-src/billing/refund.test.ts
--> Read src/billing/refund.ts`),
-      act("El cuerpo que se quiere cambiar aparece una sola vez, así que Edit lo usa de ancla. Los tests se listan por nombre.", `Edit src/billing/refund.ts
-old: "return null; // refund missing"
-new: "return { status: 'missing', order_id }"
-Glob "**/*.test.tsx"`),
-      stop("No se lee el repositorio entero al empezar."),
+      send("Piden encontrar quién llama processRefund y cambiar el return del reembolso que falta.", `user: "Find who calls processRefund and change the missing-refund return."
+while (true) {
+  turn = await client.messages.create({ tools, messages });
+  ...
+}`),
+      back("Primero grep, luego read_file.", `tool_use: grep { pattern: "processRefund" }
+tool_use: read_file { path: "src/billing/refund.ts" }`),
+      act("El primer edit_file usa un ancla demasiado corta y el mock cuenta cuántas veces aparece.", `edit_file
+old_string: "return null;"
+tool_result: "old_string matches 2 times. Read the file and use more context."`),
+      back("Un ancla más larga edita solo la línea correcta.", `edit_file
+old_string: "if (!order) return null; // refund missing"
+tool_result: "edited"`),
+      back("El bucle termina con texto para el usuario.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Changed the missing-refund return in refund.ts..." }
+  ]
+}`),
+      stop("Cada vuelta: assistant en messages, tool_result, y otra create. No se lee el repo entero al empezar."),
     ]),
     bad: lane([
-      send("El ancla no es única, y aun así se pide un Edit.", `Edit src/billing/refund.ts
-old: "return null;"
-# that string is in six functions`),
-      back("La edición falla o cambia la función que no era.", `error: "old_string is not unique" `),
-      fail("El camino fiable es Read del archivo completo y Write con el contenido ya modificado. Empezar leyendo todas las carpetas llena la ventana con archivos que no hacían falta."),
+      send("Se insiste en edit_file con old_string que aparece varias veces.", `edit_file
+old_string: "return null;"
+# count > 1`),
+      back("La tool devuelve error de unicidad.", `tool_result: "old_string matches 6 times. Read the file and use more context."`),
+      fail("El camino fiable es read_file y un ancla con contexto. Pegar 14 archivos en un solo prompt tampoco ayuda."),
     ]),
   },
   "3.1": {
     title: "Qué memoria carga al abrir la carpeta",
-    fork: "¿Dónde vive la instrucción del equipo?",
-    goodWhen: "En el CLAUDE.md del repo",
-    badWhen: "En el archivo personal",
+    fork: "¿La regla del logger va en system?",
+    askAfter: 1,
+    goodWhen: "system con la regla del equipo",
+    badWhen: "La regla personal no se envía",
     good: lane([
-      send("Alguien abre el repo y pide seguir las reglas del equipo. Claude Code junta tres archivos, cada uno para un público distinto.", `user: "Open this repo and follow the team's rules."
-load ~/.claude/CLAUDE.md
-  "Answer me in Spanish."
-load ./CLAUDE.md
-  "Use the internal logger. Do not use console.log."
-load ./packages/api/CLAUDE.md
-  @import ./standards/errors.md`),
-      back("/memory muestra qué quedó cargado en esta sesión.", `/memory
-  user: ~/.claude/CLAUDE.md
-  project: ./CLAUDE.md
-  dir: ./packages/api/CLAUDE.md -> standards/errors.md
-  not loaded: packages/ui (no error-format standard)`),
-      stop("El logger viaja con el git. El idioma se queda en la máquina de una persona. El paquete de la UI no arrastra el estándar de la API."),
+      send("Piden añadir un log cuando sale un reembolso. La regla del equipo viaja en system, como un CLAUDE.md del repo.", `user: "Add a log line when a refund is issued."
+POST /v1/messages
+{
+  "system": "Use the internal logger. Do not use console.log.",
+  "messages": [{ "role": "user", "content": "..." }]
+}`),
+      back("La respuesta usa logger, no console.log.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "logger.info('refund issued', { order: '10091' });" }
+  ]
+}`),
+      stop("En Claude Code, ./CLAUDE.md alimenta system. ~/.claude/CLAUDE.md es solo de esa persona."),
     ]),
     bad: lane([
-      send("La instrucción del equipo se escribió en el archivo personal.", `~/.claude/CLAUDE.md
-  "Use the internal logger. Do not use console.log."
-./CLAUDE.md
-  (no logger rule)`),
-      back("En la máquina nueva, /memory no muestra esa frase dentro del proyecto.", `/memory on a fresh clone
-  project: ./CLAUDE.md
-  logger rule: absent
-agent writes console.log`),
-      fail("El fallo es de ubicación, no de redacción. Se mueve la frase al CLAUDE.md del repo."),
+      send("La regla vive en el CLAUDE.md personal, pero un clon fresco manda system vacío.", `system: ""
+# personalClaudeMd has the logger rule, notSent`),
+      back("Sin la regla en system, el modelo escribe console.log.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "console.log('refund issued', '10091');" }
+  ]
+}`),
+      fail("El fallo es de ubicación. La frase tiene que estar en el CLAUDE.md del repo, no solo en la máquina de alguien."),
     ]),
   },
   "3.2": {
     title: "Un comando compartido y un skill que no ensucia el chat",
-    fork: "¿Ese procedimiento se carga en toda sesión?",
-    askAfter: 0,
-    goodWhen: "Solo cuando se pide el comando o el skill",
+    fork: "¿El skill corre aparte del hilo principal?",
+    askAfter: 1,
+    goodWhen: "/review-pr y cobertura en un create aparte",
     badWhen: "Los cuarenta pasos viven en CLAUDE.md",
     good: lane([
-      send("La persona escribe /review-pr 10091. El archivo está en el repo, así que el equipo lo tiene al clonar.", `user: "/review-pr 10091"
-file: .claude/commands/review-pr.md`),
-      act("El skill de cobertura es ruidoso. context fork lo corre aparte y allowed-tools le cierra el resto.", `SKILL.md
-context: fork
-allowed-tools: [Read, Write]
-argument-hint: "ticket id"
--> subagent returns a summary, not the full log`),
-      back("Sin el id del ticket, el skill se lo pide antes de seguir.", `user: /coverage
-assistant: "Which ticket id?"`),
-      stop("CLAUDE.md sigue cargándose en toda sesión. Este procedimiento no: solo cuando la tarea lo pide."),
+      send("La persona escribe /review-pr 10091. El comando expande el prompt del ticket.", `asked: "/review-pr 10091"
+prompt: "Review the diff against the refund policy... Ticket: 10091"`),
+      act("El skill de cobertura corre en un messages.create aparte y devuelve resumen.", `POST /v1/messages
+messages: [{ role: "user", content: "Read the refund module and list functions without tests. Ticket 10091." }]`),
+      back("El resumen de cobertura entra en el hilo del review.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Coverage: 14 files read. Functions without tests: processRefund..." }
+  ]
+}`),
+      back("El review principal cita el riesgo con ese resumen.", `POST /v1/messages
+messages: [{ role: "user", content: prompt + "\\n\\nCoverage summary:\\n..." }]
+-> "Risk: processRefund has no test for a missing order."`),
+      stop("El comando y el skill no cargan en cada sesión como CLAUDE.md. Solo cuando la tarea lo pide."),
     ]),
     bad: lane([
       send("Los cuarenta pasos de la migración viven en el archivo que se carga siempre.", `./CLAUDE.md += 40-step migration guide
 user: "Fix the comma in the title."
 # the 40 steps are in this call too`),
-      fail("Un comando personal guardado en .claude/commands/ se lo hereda el equipo. Un skill personal con el mismo nombre que el del equipo hace que cada quien pruebe un flujo distinto."),
+      fail("Un comando personal en .claude/commands/ no lo hereda el equipo. Un skill personal con el mismo nombre que el del equipo parte el flujo."),
     ]),
   },
   "3.3": {
     title: "La regla entra solo si el archivo coincide",
     fork: "¿El archivo coincide con el glob?",
-    askAfter: 0,
-    goodWhen: "El test carga la regla, esté en la carpeta que esté",
-    badWhen: "El CLAUDE.md de /tests no ve ese archivo",
+    askAfter: 1,
+    goodWhen: "system con la regla solo en *.test.tsx",
+    badWhen: "Un .css no carga la regla de tests",
     good: lane([
-      send("Piden editar el test del botón de checkout. Ese archivo no vive en la carpeta /tests.", `user: "Edit the checkout button test."
-Edit src/components/Button.test.tsx`),
-      act("Mira los globs antes de meter reglas al contexto.", `.claude/rules/testing.md
-paths:
-  - "**/*.test.tsx"
-rule: "Use Testing Library. No snapshots for stateful components."`),
-      back("El nombre coincide, esté en la carpeta que esté. Un archivo de estilos no carga esa regla.", `Button.test.tsx -> rule loaded
-src/billing/invoice.test.tsx -> rule loaded
-src/components/Button.module.css -> rule not loaded`),
+      send("Piden editar el test del botón. El glob **/*.test.tsx decide si la regla va en system.", `editing: "src/components/Button.test.tsx"
+rule.paths: "**/*.test.tsx"
+POST /v1/messages
+{
+  "system": "Use Testing Library. No snapshots for stateful components.",
+  "messages": [{ "role": "user", "content": "Edit the checkout button test. File: ..." }]
+}`),
+      back("La propuesta sigue Testing Library.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Render the button and check it with screen.getByRole('button'), not with a snapshot." }
+  ]
+}`),
       stop("Mañana el test se mueve de carpeta y el glob sigue coincidiendo. La regla no iba por ubicación."),
     ]),
     bad: lane([
-      send("La convención se escribió en el CLAUDE.md de una sola carpeta.", `/tests/CLAUDE.md
-  "Use Testing Library."
-Edit src/components/Button.test.tsx`),
-      back("Ese archivo no pasa por /tests, así que la regla no entra.", `context rules: []
-proposal: add a snapshot test`),
-      fail("Hace falta una regla por glob, no otra copia del CLAUDE.md en cada carpeta donde aparezca un test."),
+      send("Piden editar estilos. El mismo glob no coincide, así que system no lleva la regla.", `editing: "src/components/Button.module.css"
+loaded: ""
+system: undefined`),
+      back("Sin la regla de tests, el modelo habla de color de marca.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Change the color to the brand token in Button.module.css." }
+  ]
+}`),
+      fail("Un CLAUDE.md solo en /tests no ve archivos junto al componente. Hace falta el glob en .claude/rules."),
     ]),
   },
   "3.4": {
     title: "Planear la migración, editar el bug de una línea",
     fork: "¿El cambio es grande o el diseño sigue abierto?",
-    askAfter: 0,
-    goodWhen: "Plan mode y, ya cerrado, editar",
-    badWhen: "Se edita la migración sin mapa",
+    askAfter: 1,
+    goodWhen: "system de plan y texto, sin edit_file",
+    badWhen: "edit_file directo en la migración",
     good: lane([
-      send("Piden migrar las fechas de billing. Hay dos formas y el diseño sigue abierto, así que entra plan mode y no el editor.", `user: "Migrate the billing dates. There are two ways to do it and the design is still open."
-plan mode
-Explore subagent: "who shares the BillingDate type?"`),
-      back("El subagente devuelve el mapa. El chat no se llena de listas de archivos.", `summary:
-  services sharing the type: [billing, invoices, refunds]
-  option A needs a new queue
-  option B reuses the current worker`),
-      act("Con el diseño cerrado, la implementación ya es ejecución directa.", `direct edit, file by file, of the chosen option`),
-      stop("Al día siguiente, un bug de una línea con stack trace claro no entra a plan mode: se corrige en el archivo."),
+      send("Piden migrar las fechas de billing. Hay dos formas y el diseño sigue abierto.", `user: "Migrate the billing dates. There are two ways to do it and the design is still open."
+POST /v1/messages
+{
+  "system": "Investigate and propose a plan. Do not edit files until the plan is approved.",
+  "messages": [{ "role": "user", "content": "..." }]
+}`),
+      back("La respuesta es un plan, no un tool_use de edit_file.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Plan: option A adds a dates column... Waiting for approval before any edit." }
+  ]
+}`),
+      stop("Un bug de una línea con stack trace claro llama a edit_file directo. La migración abierta no."),
     ]),
     bad: lane([
-      send("La misma migración se empieza a editar sin mapa.", `Edit src/billing/date.ts
-# 45 files still unknown`),
-      back("A la mitad aparece que tres servicios comparten el tipo.", `refunds/date.ts imports BillingDate
-invoices/date.ts imports BillingDate
--> revert the edits already made`),
-      fail("El otro extremo también falla: mandar a un plan largo una validación de fecha en una función conocida solo agrega demora."),
+      send("Con el diseño abierto, el modelo recibe tools y edita de entrada.", `user: "The stack trace names the line in src/billing/date.ts. Fix that line."
+POST /v1/messages
+{
+  "tools": [{ "name": "edit_file" }],
+  "messages": [...]
+}`),
+      back("edit_file corre antes de que nadie aprobó un plan.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "edit_file", "input": { "path": "src/billing/date.ts", ... } }
+  ]
+}`),
+      fail("Empezar a editar una migración de 45 archivos sin mapa obliga a deshacer cuando aparece un tipo compartido."),
     ]),
   },
   "3.5": {
     title: "Tres ejemplos, y el fallo del test en la vuelta siguiente",
     fork: "¿La prosa fija el formato?",
-    askAfter: 0,
-    goodWhen: "Tres pares de entrada y salida, y el fallo del test",
+    askAfter: 2,
+    goodWhen: "Shots en messages y el string del fallo",
     badWhen: "Se repite la advertencia y no hay una salida",
     good: lane([
-      send("Piden formatear una línea del log de reembolsos. La prosa daba un formato distinto cada vez, así que se pegan tres pares, incluido el campo vacío.", `user: "Format this refund log line."
-user: |
-  Format this log line.
-  in: "2026-03-03 INFO refund 10091"
-  out: "2026-03-03 | INFO | refund 10091"
-  in: "INFO refund 10091"
-  out: "— | INFO | refund 10091"`),
-      back("La corrida siguiente ya no inventa el orden.", `out: "2026-03-09 | ERROR | payment timeout"`),
-      act("El test se escribió antes. El fallo se pega en el mensaje siguiente, no un “ten cuidado”.", `assert format("") == "— | — | —"
-FAIL: got " |  | "
-next user message: the assertion, the input, and the got value`),
-      stop("El nulo y el formateador que asume una fecha van en el mismo mensaje, porque se afectan. Un bug de estilos, que no tiene que ver, va en el mensaje de después."),
+      send("Piden formatear una línea del log. El system fija la regla y los shots van en messages.", `system: "Format log lines as: date | level | message. Use an em dash when the date is missing."
+shots: user/assistant pairs in messages
+line: "ERROR payment timeout"`),
+      send("La primera create devuelve un formato casi correcto.", `POST /v1/messages
+messages: shots.concat([{ role: "user", content: "ERROR payment timeout" }])`),
+      back("Falta el guion en la fecha ausente.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "ERROR | payment timeout" }
+  ]
+}`),
+      act("El fallo del test se pega en el mensaje siguiente, no una advertencia suelta.", `failure: "expected '— | ERROR | payment timeout', got 'ERROR | payment timeout'"
+next user: "The output failed the test: ... Fix the format."`),
+      back("La segunda create corrige el formato.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "— | ERROR | payment timeout" }
+  ]
+}`),
+      stop("El nulo y el formateador que asume fecha van en el mismo mensaje. Un bug de estilos aparte, en el siguiente."),
     ]),
     bad: lane([
       send("Se repite la advertencia y no se muestra ninguna salida.", `user: "Be careful with nulls. Format the log nicely."
@@ -638,91 +757,100 @@ run 2: "2026-03-03 INFO refund"`),
   "3.6": {
     title: "El job del pull request, sin teclado",
     fork: "¿El job puede hacer preguntas?",
-    askAfter: 0,
-    goodWhen: "claude -p y una instancia nueva",
-    badWhen: "Sin -p, y la misma sesión se revisa",
+    askAfter: 1,
+    goodWhen: "tool_choice report_findings y conversación nueva",
+    badWhen: "Responde con texto y pregunta",
     good: lane([
-      send("Piden revisar el pull request y no hay nadie para contestar. -p hace que Claude termine, y el schema fija la forma del JSON.", `user: "Review this pull request. Nobody is here to answer questions."
-claude -p --output-format json --json-schema schema.json
-prompt: "Review this diff. Report only new findings."
-schema finding:
-  file, line, severity, summary`),
-      back("Otro programa lee ese JSON y comenta el diff. Quien revisa es una instancia nueva, no la que escribió el parche.", `{
-  "findings": [
-    { "file": "src/billing/refund.ts", "line": 40, "severity": "high", "summary": "amount is not checked" }
+      send("Piden revisar el pull request y no hay nadie para contestar. tool_choice obliga a report_findings.", `user: "Review this pull request. Nobody is here to answer questions."
+POST /v1/messages
+{
+  "tools": [{ "name": "report_findings", "input_schema": { ... } }],
+  "tool_choice": { "type": "tool", "name": "report_findings" },
+  "messages": [{ "role": "user", "content": "Review this diff. Report the findings.\\n..." }]
+}`),
+      back("El hallazgo sale como tool_use, no como pregunta.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "report_findings", "input": { "findings": [{ "file": "src/billing/refund.ts", "line": 40, "severity": "high", "summary": "rate is not checked" }] } }
   ]
 }`),
-      act("En el commit siguiente se pegan los hallazgos ya dichos, y los tests que ya existen.", `previous: ["amount is not checked"]
-instruction: "report only what is new or still open"
-existing tests: refund.test.ts`),
-      stop("Sin -p, el job se queda esperando “which file?”. Esa es la falla de CI."),
+      act("Si no hay tool_use, el código lanza error: nadie puede responder.", `if (!report) throw new Error("the reviewer asked a question and nobody can answer");`),
+      stop("En CI, -p es el concepto: terminar sin teclado. Aquí el mismo contrato se fuerza con tool_choice."),
     ]),
     bad: lane([
-      send("El workflow llama a Claude sin -p, y la sesión que escribió el parche es la que lo revisa.", `claude
-# waits for a person
-# same session that authored the patch`),
-      back("Pregunta qué archivo mirar. El pipeline no tiene quién responda. El re-review, sin los comentarios previos, publica otra vez los mismos ocho.", `stdout: "Which file should I review?"
-job: waiting
-comments: the same 8 findings again`),
+      send("Sin tool_choice, el modelo puede contestar con texto.", `POST /v1/messages
+# no tools forced`),
+      back("Pregunta qué archivo mirar. El pipeline no tiene quién responda.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Which file should I review?" }
+  ]
+}
+-> throw new Error(...)`),
       fail("Generar tests sin adjuntar los archivos de test actuales propone escenarios que ya estaban cubiertos."),
     ]),
   },
   "4.1": {
     title: "Un comentario que el código contradice",
     fork: "¿El criterio se puede contestar sí o no?",
-    askAfter: 0,
-    goodWhen: "Se marca solo si el comentario contradice el código",
-    badWhen: "Pide ser conservador y marca el estilo",
+    askAfter: 1,
+    goodWhen: "Criterio en system y report_findings",
+    badWhen: "Be conservative y marca estilo",
     good: lane([
-      send("Piden revisar src/billing/refund.ts: el comentario dice que nunca devuelve null. El criterio se puede contestar sí o no.", `user: "Review src/billing/refund.ts. The comment says it never returns null."
-criterion: "Flag a comment only when the behavior it describes contradicts the code."
-high: comment says "never returns null" and the function returns null
-omit: style, local team patterns`),
-      back("Este comentario cae en la gravedad alta. El espacio de más no se reporta.", `file: src/billing/refund.ts
-comment: "never returns null"
-code: return null
--> finding, severity high
-
-trailing space in a comment -> omitted`),
-      act("La categoría de nombres venía llena de falsos positivos. Se apaga mientras se reescribe su prompt.", `categories:
-  correctness: on
-  naming: off  # too many false positives`),
+      send("Piden revisar src/billing/refund.ts. El criterio va en system y tool_choice fuerza report_findings.", `user: "Review src/billing/refund.ts. The comment says it never returns null."
+POST /v1/messages
+{
+  "system": "Flag a comment only when it contradicts the code. Ignore style and spelling.",
+  "tool_choice": { "type": "tool", "name": "report_findings" },
+  ...
+}`),
+      back("Un solo hallazgo alto: comentario contra código.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "report_findings", "input": { "findings": [{ "file": "src/billing/refund.ts", "line": 1, "severity": "high", "summary": "the comment says never null, the code returns null" }] } }
+  ]
+}`),
       stop("Quienes leen el informe vuelven a mirar los bugs de verdad."),
     ]),
     bad: lane([
-      send("La instrucción suena a criterio y no se puede aplicar igual en cada corrida.", `system: "Be conservative. Report only high-confidence findings."`),
+      send("La instrucción suena a criterio y no se puede aplicar igual en cada corrida.", `system: "Be conservative."`),
       back("Sin definición de bug y de estilo, la corrida marca comas y nombres.", `findings:
   - "extra comma"
   - "rename this local variable"
-  - "possible null" `),
-      fail("Subir la frase a “very conservative” no agrega un criterio. La categoría ruidosa, si sigue encendida, hace que dejen de leerse también los hallazgos buenos."),
+  - "comment could be clearer"
+  - "line too long"`),
+      fail("Subir la frase a “very conservative” no agrega un criterio contestable sí o no."),
     ]),
   },
   "4.2": {
     title: "El borde, no el ejemplo fácil repetido",
     fork: "¿El ejemplo es el borde o el caso fácil?",
-    askAfter: 0,
-    goodWhen: "Tres bordes y un patrón que está bien",
+    askAfter: 1,
+    goodWhen: "Shots con early return aceptable",
     badWhen: "Diez veces el mismo bug evidente",
     good: lane([
-      send("Piden revisar src/billing/refund.ts y ver los casos difíciles, no el obvio repetido diez veces.", `user: "Review src/billing/refund.ts. Show me the hard cases, not the obvious one ten times."
-examples:
-  - ambiguous null check -> flag, severity high, because the comment denies it
-  - missing source on a claim -> flag, ask for the url
-  - acceptable: early return used across this repo -> do not flag
-output fields: location, problem, severity, fix`),
-      back("La corrida siguiente generaliza el borde y no marca el patrón del repo.", `location: src/billing/refund.ts:40
-problem: "comment says never null, code returns null"
-severity: high
-fix: "change the comment or the return"
-early-return pattern: not flagged`),
+      send("Piden ver los casos difíciles. Los shots en messages incluyen un patrón que está bien en el repo.", `shots in messages:
+  comment vs null -> flag
+  early return convention -> do not flag
+  missing link on claim -> flag
+user: "Review src/billing/refund.ts. Show me the hard cases..."
+code: "if (!order) return null; // refund missing"`),
+      back("No marca el early return. El borde ya quedó en los shots.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Do not flag the early return: it follows the repo's convention..." }
+  ]
+}`),
       stop("En extracción, el ejemplo de un campo que no está enseña a dejarlo vacío, no a inventarlo."),
     ]),
     bad: lane([
-      send("Diez veces el mismo bug evidente.", `examples:
-  - 10 copies of "return null while the comment says never null"`),
-      back("En el documento real el caso se parece y la acción correcta es otra. El modelo marca el patrón aceptable.", `finding: "early return is a bug"
-# that pattern is used on purpose across the repo`),
+      send("Diez veces el mismo par user/assistant obvio.", `shots = Array(10).fill(obvious comment-vs-null pair)`),
+      back("En el código real el patrón aceptable se marca como bug.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Flag: the comment contradicts the code. Severity high." }
+  ]
+}`),
       fail("Repetir el caso fácil ocupa contexto y deja el borde sin enseñar."),
     ]),
   },
@@ -784,114 +912,108 @@ early-return pattern: not flagged`),
     ]),
   },
   "4.4": {
-    title: "La fecha en palabras, y el impuesto que no está",
+    title: "La fecha inválida, y el impuesto que no está",
     fork: "¿El dato está en el documento?",
-    goodWhen: "La fecha sí está y el retry corrige el formato",
-    badWhen: "El impuesto no está y se reintenta igual",
+    askAfter: 2,
+    goodWhen: "Date.UTC falla y retry con tool_result",
+    badWhen: "Inventa tax que no está en el texto",
     good: lane([
-      send("Piden leer la factura y devolver la fecha y el impuesto. La fecha viene en palabras.", `user: "Read this invoice and give me the date and the tax."
-document: "9 March 2026, total 48.20"
-extraction: { date: "9 March 2026", total: 48.20 }`),
-      back("El validador rechaza la forma. El sentido todavía no se ha mirado.", `Pydantic:
-  date must be YYYY-MM-DD
-  got: "9 March 2026"`),
-      send("El retry lleva tres cosas: el documento, el JSON fallido y el error concreto.", `user: |
-  document: "9 March 2026, total 48.20"
-  failed: { date: "9 March 2026" }
-  error: "date must be YYYY-MM-DD"`),
-      back("La segunda pasada corrige el formato. Aparte, el código compara las dos cifras.", `date: "2026-03-09"
-calculated_total: 48.20
-stated_total: 48.20
-conflict_detected: false`),
+      send("Piden leer la factura y devolver fecha e impuesto. save_invoice lleva schema y tool_choice.", `documentText: "Invoice 10091. Issued 3 March 2026. Total 48.20 USD."
+POST /v1/messages
+{
+  "system": "Return the date as YYYY-MM-DD and the tax. Use null when the document does not show a tax.",
+  "tools": [{ "name": "save_invoice", "input_schema": { ... } }],
+  "tool_choice": { "type": "tool", "name": "save_invoice" }
+}`),
+      back("La primera extracción trae una fecha que no existe en el calendario.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "save_invoice", "input": { "date": "2026-02-31", "tax": null } }
+  ]
+}`),
+      act("El código valida con Date.UTC y devuelve tool_result is_error.", `dateExists = false
+tool_result: "2026-02-31 is not a real date. Read the document again."`),
+      back("La segunda create corrige la fecha. tax null porque el documento no lo muestra.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "save_invoice", "input": { "date": "2026-03-03", "tax": null } }
+  ]
+}`),
       stop("Si el impuesto no está en la factura, la salida es null. Otra llamada no crea el dato."),
     ]),
     bad: lane([
-      send("tax viene null porque la factura no tiene esa línea. Alguien lo trata como fallo y reintenta sin información nueva.", `attempt 1: { tax: null }
-attempt 2: same document, same prompt
-attempt 3: same document, same prompt`),
-      back("A la tercera, el modelo inventa un impuesto para “completar”.", `{ tax: 4.20 }`),
-      fail("Reintentar cambiando solo el número de intento es un bucle caro. La ausencia era la respuesta correcta."),
+      send("El documento no menciona impuesto, pero el modelo devuelve un número.", `documentText: "Invoice 10091. Issued 3 March 2026. Total 48.20 USD."`),
+      back("tax 4.2 no aparece en el texto. El código lo rechazaría si comparara.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "save_invoice", "input": { "date": "2026-03-03", "tax": 4.2 } }
+  ]
+}`),
+      fail("Reintentar sin error nuevo no arregla un null correcto. Inventar tax es peor que aceptar la ausencia."),
     ]),
   },
   "4.5": {
     title: "Dos mil facturas de noche, y un merge que espera",
     fork: "¿Alguien espera este resultado para seguir?",
-    askAfter: 0,
-    goodWhen: "Nadie: lote de noche y solo se reenvían las 12",
-    badWhen: "El merge espera y se manda por lote",
+    askAfter: 1,
+    goodWhen: "batchSize, failed, nextBatchSize",
+    badWhen: "El merge espera y se usa batch",
     good: lane([
-      send("Piden extraer 2.000 facturas de noche. Nadie espera el resultado hasta la mañana, así que se prueban 20 y después se manda el lote.", `user: "Extract 2,000 invoices overnight. Nobody is waiting until morning."
-POST /v1/messages/batches
-{
-  "requests": [
-    {
-      "custom_id": "invoice-10091.pdf",
-      "params": { "messages": [{ "role": "user", "content": "Extract this invoice" }] }
-    },
-    {
-      "custom_id": "invoice-10092.pdf",
-      "params": { "messages": [{ "role": "user", "content": "Extract this invoice" }] }
-    }
-  ]
-}
-# 2000 after a 20-document sample`),
-      back("Doce no cabían. El custom_id dice cuáles son. El resto ya está.", `{
-  "results": [
-    { "custom_id": "invoice-10091.pdf", "result": { "type": "succeeded", "total": 48.20 } },
-    { "custom_id": "invoice-08810.pdf", "result": { "type": "errored", "error": "context length" } }
-  ]
-}
-# 12 errors, 1988 succeeded`),
-      act("Se reenvían solo esas doce, partidas. No las dos mil.", `POST /v1/messages/batches
-requests:
-  - custom_id: invoice-08810.pdf#part1
-  - custom_id: invoice-08810.pdf#part2`),
-      stop("Si el tope es 30 horas y cada lote puede tardar 24, se envía uno cada 4. Peor caso: 4 de espera más 24 de proceso. Un check que bloquea un merge no entra aquí: alguien lo está esperando, y el batch no encadena varias vueltas de tools."),
+      send("Piden extraer 2.000 facturas de noche. Nadie espera hasta la mañana.", `user: "Extract 2,000 invoices overnight. Nobody is waiting until morning."
+batch = invoices.map((id) => ({ custom_id: id, params: { ... } }))
+# stands for 2,000 rows`),
+      back("A la mañana, dos mil requests: una falló.", `morning:
+  invoice-10417 succeeded
+  invoice-10418 errored
+  invoice-10419 succeeded
+failed = ["invoice-10418"]
+batchSize: 3
+nextBatchSize: 1`),
+      act("Solo los custom_id fallidos entran en el siguiente lote.", `nextBatch = failed.map((id) => ({ custom_id: id, params: ... }))`),
+      stop("El concepto batch es canal de fondo. Aquí el ejemplo cuenta tamaños en JS, no llama POST /v1/messages/batches. Un PR que frena el merge va con client.messages.create síncrono."),
     ]),
     bad: lane([
-      send("El comentario del pull request se manda por lote porque sale más barato, y una request del lote pide tres vueltas de tools.", `{
-  "requests": [
-    {
-      "custom_id": "pr-440",
-      "params": { "messages": [{ "role": "user", "content": "search, then read, then comment" }] }
-    }
+      send("Comentar el PR con alguien esperando. Eso no es trabajo de noche.", `user: "Comment on the PR. A developer is waiting for the answer."
+reply = await client.messages.create({ max_tokens: 1024, messages: [...] })`),
+      back("La respuesta llega en la misma conversación, no al día siguiente.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Looks good. One issue at line 40: the amount is not checked." }
   ]
-}
-# a person is waiting on this to merge`),
-      back("Al día siguiente todavía no hay comentario. Dentro de la request las tools no se encadenaron.", `pr-440: not ready after hours
-tool turns inside one batch request: not run`),
-      fail("Reenviar las 2.000 porque fallaron 12 también está de más. Se reenvían las 12, por custom_id."),
+}`),
+      fail("Mandar ese PR por batch nocturno deja al desarrollador esperando hasta 24 h. Reenviar las 2.000 por una falla también sobra: solo los failed."),
     ]),
   },
   "4.6": {
     title: "Otra instancia lee el parche",
     fork: "¿Quién revisa el parche?",
-    askAfter: 0,
-    goodWhen: "Otra instancia, un archivo por vez",
-    badWhen: "La misma sesión, con los 14 archivos",
+    askAfter: 1,
+    goodWhen: "Otra instancia, solo el diff",
+    badWhen: "La misma sesión del autor",
     good: lane([
-      send("Piden revisar el parche del reembolso en una instancia que no lo escribió, un archivo por vez.", `user: "Review the refund patch. You did not write it. One file at a time."
-new conversation, no author notes
-review src/billing/refund.ts only
-schema: { file, line, summary, confidence }`),
-      back("Cada archivo devuelve sus hallazgos locales, con una confianza.", `{ file: "refund.ts", line: 40, summary: "amount unchecked", confidence: 0.4 }`),
-      send("El segundo pase no reabre los archivos. Recibe solo esos hallazgos y busca lo que cruza.", `user: |
-  findings:
-    - refund.ts writes amount
-    - invoice.ts reads amount as a string
-  Look only for data that crosses files.`),
-      back("El pull request que bloquea el merge usa llamadas síncronas. Lo nocturno puede ir en batch.", `integration finding:
-  "amount is a number on one side and a string on the other"
-route: human review, because confidence is 0.4`),
-      stop("La confianza viaja en el hallazgo para decidir quién lo mira. No se le pide a la autora que sea más minuciosa."),
+      send("Piden revisar el parche del reembolso. El diff va en el mensaje; la pregunta es si el historial incluye quién lo escribió.", `user: "Review the refund patch. You did not write it. One file at a time."
+diff: "+ const refund = order.amount; // no limit check"`),
+      send("Sesión nueva: solo el diff y la consigna. No viaja el historial de quien escribió refund().", `POST /v1/messages
+messages: [{ role: "user", content: asked + diff }]`),
+      back("Sin el razonamiento del autor, el fallo del límite aparece.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "The 100 USD limit is not checked before the money is sent." }
+  ]
+}`),
+      stop("En el ejemplo se comparan sameSession y freshSession. El valor útil es la instancia fresca."),
     ]),
     bad: lane([
-      send("La misma sesión, con los 14 archivos juntos.", `same conversation that wrote the patch
-user: "Review your own code. Be thorough."
-attached: 14 files`),
-      back("Repite el razonamiento con el que escribió el parche y da por bueno el fallo. Lo que cruza archivos no tiene un pase propio.", `text: "Looks consistent."
-missed: amount number vs string`),
-      fail("Pegar 14 archivos y pedir “sé consistente” no reparte la atención."),
+      send("La misma sesión que escribió el parche recibe ahora el diff. El historial ya dice que el límite estaba hecho.", `POST /v1/messages
+messages: history.concat([{ role: "user", content: asked + diff }])
+# history includes: "Write refund() with a 100 USD limit."`),
+      back("Defiende el parche porque recuerda haberlo escrito.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Looks correct. The limit is checked." }
+  ]
+}`),
+      fail("Pedir minuciosidad no sustituye otra instancia. Pegar 14 archivos en una sola llamada tampoco."),
     ]),
   },
   "5.1": {
@@ -944,119 +1066,133 @@ POST /v1/messages
     ]),
   },
   "5.2": {
-    title: "Cuatro pedidos que se parecen y no se cierran igual",
-    fork: "¿El cliente pidió una persona?",
-    askAfter: 0,
-    goodWhen: "Se escala en ese momento",
-    badWhen: "Se sigue investigando para llegar con todo resuelto",
+    title: "Dos cuentas con el mismo nombre",
+    fork: "¿Hay datos para distinguir al cliente?",
+    askAfter: 2,
+    goodWhen: "search_customer y pregunta antes de cancelar",
+    badWhen: "Elige la primera cuenta o inventa",
     good: lane([
-      send("El cliente dice que lo pasen con una persona. No se abre una investigación antes.", `user: "Transfer me to a person."
-order: 10091`),
-      act("Se escala en ese momento. El pase lleva lo que ya se sabe, no diez minutos más de búsqueda.", `handoff:
-  reason: "customer asked for a person"
-  order: "10091"`),
-      send("Otro mensaje no pide una persona, pero la política no cubre lo que pide.", `user: "Match the competitor price of 40 USD."
-policy: "price adjustments on our own site only"`),
-      back("Se escala diciendo el hueco. No se redacta una excepción.", `handoff:
-  reason: "policy does not cover competitor matching"`),
-      act("“Ana” devuelve dos fichas. Se pide el dato que falta, no se elige la primera. Un restablecimiento de contraseña, aunque el mensaje venga furioso, se resuelve.", `search "Ana" -> [ana@a.example, ana@b.example]
-reply: "Which email, or which order id?"
-
-user: "This password reset is ridiculous."
--> reset the password, acknowledge the frustration`),
-      stop("Se escala si piden una persona, si la política no cubre el caso, o si faltan datos para distinguir dos fichas. El enojo no convierte un restablecimiento de contraseña en un caso difícil."),
+      send("El cliente pide cancelar. El bucle arranca con search_customer.", `user: "Cancel my order. I'm Juan Garcia."
+POST /v1/messages
+{ "tools": [{ "name": "search_customer" }, { "name": "escalate_to_human" }], ... }`),
+      back("El modelo busca por nombre.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "search_customer", "input": { "name": "Juan Garcia" } }
+  ]
+}`),
+      act("El tool_result trae dos correos. No se cancela a ciegas.", `tool_result:
+["juan.garcia@a.example", "juan.garcia@b.example"]`),
+      back("Pide confirmación antes de actuar.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "There are two accounts under that name. Which email is yours? I will not cancel until you confirm." }
+  ]
+}`),
+      stop("La política de precio competidor es otro escenario en runs.js: lookup_policy y escalate_to_human. Aquí el borde es identidad."),
     ]),
     bad: lane([
-      send("Después de pedir un humano, el agente sigue buscando para “llegar con todo resuelto”.", `user: "I want a human."
-agent: lookup_order, search policy, draft a fix
-# 10 minutes later`),
-      back("Con dos Anas, toma la primera porque la confianza del modelo es alta. Ante el precio del competidor, inventa una excepción.", `chosen: ana@a.example
-confidence: 0.91
-reply: "We can match 40 USD this once."`),
-      fail("Ni la confianza autoinformada ni el tono dicen si el caso es difícil. El cliente enojado del password tenía un caso sencillo."),
+      send("Dos cuentas devueltas y el modelo elige la primera.", `tool_result: ["juan.garcia@a.example", "juan.garcia@b.example"]`),
+      back("Cancela o inventa una excepción sin confirmar.", `reply: "Cancelled order for juan.garcia@a.example."
+# or: "We can match 40 USD this once."`),
+      fail("Ni la confianza autoinformada ni el tono sustituyen al dato que falta. Ante política fuera de alcance, escalate_to_human."),
     ]),
   },
   "5.3": {
     title: "Una fuente se cae a la mitad del informe",
     fork: "¿Qué se le devuelve al coordinador?",
-    askAfter: 1,
-    goodWhen: "Tipo de fallo, consulta, parciales y una alternativa",
-    badWhen: "Una lista vacía, o se cancela todo",
+    askAfter: 2,
+    goodWhen: "Error estructurado y objeto packet",
+    badWhen: "Lista vacía como éxito",
     good: lane([
-      send("Piden el informe de trabajo remoto en 2024, con los papers. El subagente busca y el servidor no contesta.", `user: "Write the report on remote work in 2024. Include the academic papers."
-search query: "remote work 2024"
--> timeout
-errorCategory: transient`),
-      act("Reintenta una vez la misma consulta. La segunda también falla. No devuelve una lista vacía.", `retry 1: timeout
-to coordinator:
-  failure: timeout
+      send("Piden papers sobre trabajo remoto. El bucle usa search_papers.", `messages: [{ role: "user", content: "Find academic papers on remote work in 2024." }]
+POST /v1/messages
+{ "tools": [{ "name": "search_papers" }], ... }`),
+      back("Primera llamada: tool_use search_papers.", `{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "tool_use", "name": "search_papers", "input": { "query": "remote work 2024" } }
+  ]
+}`),
+      act("Timeout estructurado en tool_result. Reintento local y segundo fallo.", `tool_result: { isError: true, errorCategory: "transient", description: "search_papers timed out" }
+# again messages.create -> second timeout`),
+      back("El programa devuelve packet, no prosa ni [].", `packet:
+  failure: "timeout"
   query: "remote work 2024"
-  partial: [paper A, paper B, paper C]
+  partial: ["paper A (2024)", "paper B (2024)"]
   alternative: "company reports index"`),
-      back("El coordinador termina con lo demás y anota el hueco. Los otros subagentes siguen.", `report:
-  covered: press, company reports
-  gap: "academic source did not respond"
-other subagents: not cancelled`),
-      stop("“Search unavailable”, solo, no alcanza: no dice qué se intentó ni qué se salvó."),
+      stop("El coordinador del diagrama anota el hueco. “Search unavailable”, solo, no dice qué se intentó ni qué se salvó."),
     ]),
     bad: lane([
-      back("El mismo timeout vuelve disfrazado de éxito.", `tool_result: []
-isError: false
-report: "No research exists on this topic."`),
-      fail("El otro extremo cancela a los demás subagentes porque uno falló, y se tira el trabajo que ya estaba bien. Los dos son los anti-patrones: esconder el error, o matar el flujo entero."),
+      send("Alguien devuelve JSON [] como si la búsqueda hubiera corrido bien.", `tool_result: JSON.stringify([])`),
+      back("El modelo concluye que no hay investigación.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "No research exists on this topic." }
+  ]
+}`),
+      fail("Cancelar a los demás subagentes porque uno falló tira el trabajo ya hecho. Los dos anti-patrones: esconder el error o matar el flujo entero."),
     ]),
   },
   "5.4": {
     title: "Una hora dentro del módulo de pagos",
     fork: "¿El hallazgo quedó escrito fuera del chat?",
     askAfter: 0,
-    goodWhen: "Scratchpad y manifest",
-    badWhen: "Todo sigue en la conversación",
+    goodWhen: "Scratchpad y manifest en el user message",
+    badWhen: "Solo la pregunta, sin notas",
     good: lane([
-      act("Preguntan dónde se guarda el estado de billing. Lo preguntaron hace una hora y el chat está enorme, así que el hallazgo se escribe fuera.", `user: "Where is billing state stored? I asked an hour ago and the chat is huge."
-scratchpad.write
-  store: src/billing/store.ts
-  refund function: processRefund`),
-      send("La pregunta larga se la lleva un subagente. El principal se queda la coordinación.", `Task:
-  prompt: "Which tests cover processRefund? Return a short list."
--> refund.test.ts, routes.test.ts`),
-      act("Al cerrar la fase, ese resumen abre la siguiente. El manifest queda en un lugar conocido.", `phase 2 prompt starts with the phase 1 summary
-manifest.write:
-  agent: explorer
-  state: { store: "src/billing/store.ts", tests: 2 }`),
-      back("Si el proceso se cae, el coordinador no empieza de cero.", `load manifest
-inject state into the new prompts
-# /compact only if the remaining output is noise`),
-      stop("Una hora después, la respuesta cita src/billing/store.ts y no “lo que se suele hacer”."),
+      send("Preguntan dónde está el estado de billing. Las notas del scratchpad y el manifest van pegados en el mensaje.", `user: |
+  Notes from the last session:
+  src/billing/store.ts: billing state lives here
+  refunds/validate.ts:42: the limit is 100 USD
+  Manifest: {"agent":"explorer","state":{"store":"src/billing/store.ts","tests":2}}
+
+  Where is billing state stored? I asked an hour ago and the chat is huge.`),
+      send("Una sola create con ese contexto.", `POST /v1/messages
+{ "messages": [{ "role": "user", "content": "..." }] }`),
+      back("La respuesta cita rutas concretas, no convenciones genéricas.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Billing state is in src/billing/store.ts. The refund limit is 100 USD, at refunds/validate.ts:42." }
+  ]
+}`),
+      stop("En el producto, scratchpad.write y manifest.write son el concepto. Aquí viajan como texto en messages."),
     ]),
     bad: lane([
-      send("Todo sigue dentro de la conversación. No hay archivo ni manifest.", `user: "Where is billing state stored?"
-# processRefund was read an hour ago
-# nothing was written outside the chat`),
-      back("La respuesta ya no cita la clase leída.", `text: "In a typical React app this would use Redux."`),
-      fail("Un crash a la mitad obliga a empezar de cero. Dejar la exploración verbosa en el agente principal hace que la coordinación se pierda entre listas de archivos."),
+      send("La misma pregunta sin las notas de la sesión anterior.", `POST /v1/messages
+{ "messages": [{ "role": "user", "content": "Where is billing state stored? I asked an hour ago and the chat is huge." }] }`),
+      back("Inventa un patrón típico de React.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Usually the refund rules live in the controller, so check there first." }
+  ]
+}`),
+      fail("Un crash a la mitad obliga a empezar de cero si no hay manifest. La exploración verbosa en el hilo principal pierde la coordinación."),
     ]),
   },
   "5.5": {
     title: "El 97 % que escondía a un proveedor",
     fork: "¿El 97 % se midió por segmento?",
-    askAfter: 0,
-    goodWhen: "El proveedor B sigue en revisión",
+    askAfter: 1,
+    goodWhen: "for con report_extraction y cola",
     badWhen: "Se apaga la revisión por el número global",
     good: lane([
-      act("Preguntan si ya se puede dejar de revisar al proveedor B, porque el total da 97 %. La respuesta es medirlo por segmento, no por ese número.", `user: "Can we stop reviewing vendor B? Overall accuracy is 97%."
-overall accuracy: 0.97
-vendor B invoices: 0.70
-threshold[tax_id] = compare(model confidence, human label)`),
-      send("De lo que el modelo marcó con confianza alta se saca una muestra, al azar dentro de cada tipo.", `sample:
-  invoices: 20, random inside the type
-  receipts: 20, random inside the type
-high confidence and vendor B -> still reviewed`),
-      back("Confianza baja, o dos fuentes que no coinciden, van a una persona. Se ordenan para gastar primero esas horas.", `route human:
-  - invoice 10091, confidence 0.42
-  - invoice 10088, stated 48.20 vs calculated 40.00
-auto:
-  - receipt, confidence 0.93, this document type already measured`),
+      send("Preguntan si se puede dejar de revisar al proveedor B. measured guarda el segmento débil.", `user: "Can we stop reviewing vendor B? Overall accuracy is 97%."
+measured:
+  - { segment: "all documents", accuracy: 0.97 }
+  - { segment: "vendor B invoices", accuracy: 0.7 }
+threshold: 0.9`),
+      send("Un for recorre documentos y cada uno es un messages.create con report_extraction.", `for (const id of docs) {
+  turn = await client.messages.create({
+    tool_choice: { type: "tool", name: "report_extraction" },
+  ...
+  });
+  if (confidence < threshold || sources_conflict) queue.push(id);
+}`),
+      back("Confianza baja o fuentes en conflicto entran en queue.", `report_extraction 10091: confidence 0.42 -> queue
+report_extraction 10088: sources_conflict true -> queue
+report_extraction receipt-7: confidence 0.95 -> not queued
+stillReview: true # vendor B segment < threshold`),
       stop("El proveedor B no desaparece del tablero solo porque el agregado se vea bien."),
     ]),
     bad: lane([
@@ -1070,34 +1206,36 @@ sample of high-confidence rows: none`),
   "5.6": {
     title: "Dos precios para la misma caja",
     fork: "¿Las dos cifras viajan con su fuente?",
-    goodWhen: "12 y 9, con fecha y origen",
+    askAfter: 1,
+    goodWhen: "system pide citar; both en una create",
     badWhen: "Queda el 12 y se inventan 30 días",
     good: lane([
-      back("Preguntan el precio por caja y la ventana de devolución. Cada subagente devuelve la afirmación con el lugar y la fecha, no solo la frase.", `user: "What is the price per box, and what is the return window?"
-task_01:
-  claim: "12 USD per box"
-  source: "Catalog 2026, table 2"
-  collected: "2026-03-01"
-task_02:
-  claim: "9 USD per box"
-  source: "Market report 2022, page 4"
-  collected: "2022-11-01"`),
-      act("La síntesis copia el vínculo. Guarda las dos cifras y deja que el coordinador vea el cambio en el tiempo.", `synthesis:
-  - 12 USD | Catalog 2026, table 2 | 2026-03-01
-  - 9 USD | Market report 2022, page 4 | 2022-11-01
-  note: "different years, not the same moment"`),
-      back("La ventana de devolución no está en ninguno de los documentos. La respuesta lo dice.", `question: "What is the return window?"
-answer: "Not in the sources."
-# figures rendered as a table, the news as prose`),
-      stop("Elegir 12 porque suena más actual escondería el 9. El informe separa lo que las fuentes sostienen de lo que está disputado."),
+      send("Preguntan precio por caja y ventana de devolución. Las fuentes van en el user message.", `user: "What is the price per box, and what is the return window?"
+Sources:
+Catalog 2026, table 2 (2026-03-01): 12 USD per box
+Market report 2022, page 4 (2022-11-01): 9 USD per box
+POST /v1/messages
+{
+  "system": "Cite the source and date for each figure. If no source says it, say so.",
+  ...
+}`),
+      back("Las dos cifras con fuente y fecha. La devolución ausente se dice.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "Price per box: 12 USD (Catalog 2026, 2026-03-01). The 2022 report says 9 USD, but it is older. Return window: no source says it." }
+  ]
+}`),
+      stop("En un flujo multiagente, cada subagente devolvería claim+source. Aquí una create con system cumple el mismo contrato."),
     ]),
     bad: lane([
-      act("La síntesis se queda el número y tira la URL. Entre 12 y 9 elige uno en silencio.", `synthesis: "The price is 12 USD."
-# table 2 is gone
-# 9 USD is gone
-# no date`),
-      back("Cuando preguntan por la ventana de devolución, el informe inventa la cifra habitual y la presenta como dato del documento.", `answer: "The return window is 30 days."
-source: none`),
+      send("Mismo contexto pero system sin obligar a citar o a admitir huecos.", `POST /v1/messages
+# weak or no system rule`),
+      back("Elige 9 USD y inventa 30 días de devolución.", `{
+  "stop_reason": "end_turn",
+  "content": [
+    { "type": "text", "text": "The price is 9 USD per box. The return window is 30 days." }
+  ]
+}`),
       fail("Sin fecha, 12 contra 9 parece un error y no un cambio entre 2022 y 2026. Sin fuente, nadie puede volver a la tabla 2."),
     ]),
   },

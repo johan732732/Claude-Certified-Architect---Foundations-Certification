@@ -47,6 +47,7 @@ const englishFiles = [
   "content/en/narrative.js",
   "content/en/traces.js",
   "content/en/sequences.js",
+  "content/en/trace-alignment-i18n.js",
 ];
 
 const context = sandbox();
