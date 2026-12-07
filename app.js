@@ -721,12 +721,18 @@
           n: d.n,
           time: formatStudy(progress.minutesLeft),
         }));
+    const label = tt("sectionAria", {
+      n: d.n,
+      at: progress.at,
+      total: progress.total,
+      pct: progress.pctDone,
+    });
     return '<div class="section-meter" style="--section:' + domainStripe(d.id) + '">' +
       '<div class="section-meter-top"><span>' + tt("sectionPos", { n: d.n, at: progress.at, total: progress.total }) +
-      '</span><strong>' + tt(progress.feel) + '</strong></div>' +
-      '<div class="section-meter-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + progress.total +
-      '" aria-valuenow="' + progress.at + '" aria-label="' + tt("sectionPos", { n: d.n, at: progress.at, total: progress.total }) +
-      '"><i style="width:' + progress.pctDone + '%"></i></div>' +
+      '</span><strong><b class="section-pct">' + tt("sectionPct", { pct: progress.pctDone }) +
+      "</b> · " + tt(progress.feel) + "</strong></div>" +
+      '<div class="section-meter-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
+      progress.pctDone + '" aria-label="' + label + '"><i style="width:' + progress.pctDone + '%"></i></div>' +
       '<p class="small muted">' + trail + "</p></div>";
   }
 

@@ -1041,6 +1041,13 @@ th { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: 
   font-weight: 650;
   color: var(--ink);
 }
+.section-meter-top .section-pct {
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--section, var(--accent));
+  font-style: normal;
+}
 .section-meter-bar {
   height: 8px;
   border-radius: 999px;

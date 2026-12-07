@@ -231,6 +231,8 @@ CCARF.ui.es = {
   "studied": "Estudiada",
   "markStudied": "Marcar como estudiada",
   "sectionPos": "Sección {n} · lección {at} de {total}",
+  "sectionPct": "{pct}%",
+  "sectionAria": "Sección {n}, lección {at} de {total}, {pct} por ciento",
   "sectionFeelStart": "Apenas empiezas esta sección",
   "sectionFeelMost": "Te falta más de la mitad",
   "sectionFeelHalf": "Vas por la mitad de la sección",

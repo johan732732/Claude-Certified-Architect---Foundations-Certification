@@ -231,6 +231,8 @@ CCARF.ui.en = {
   "studied": "Studied",
   "markStudied": "Mark as studied",
   "sectionPos": "Section {n} · lesson {at} of {total}",
+  "sectionPct": "{pct}%",
+  "sectionAria": "Section {n}, lesson {at} of {total}, {pct} percent",
   "sectionFeelStart": "You are just starting this section",
   "sectionFeelMost": "More than half of the section is still left",
   "sectionFeelHalf": "You are halfway through the section",
