@@ -596,274 +596,151 @@ return { asked, tools, toolChoice, called, reply };
     }),
     "2.4": program(`
 const asked = "What is open in Jira for the duplicate refund on 10091?";
+function tokenExposed(config) {
+  return Boolean(config.committed) && String(config.token).indexOf("\${") !== 0;
+}
+const project = { file: ".mcp.json", token: "\${GITHUB_TOKEN}", committed: true, source: "community" }; // @token
+const projectLeaks = tokenExposed(project);
+const jira = {
+  source: project.source,
+  resource: ["PROJ-14 Refund duplicate on 10091", "PROJ-15 Address change stuck"]
+};
 const tools = [
-  { name: "search_issues", description: "Returns open Jira issues with key, summary, and status. Use this instead of Grep when the fact lives in Jira." }, // @desc
+  { name: "search_issues", description: "Returns open Jira issues with key, summary, and status. Use this instead of Grep when the fact lives in Jira." },
   { name: "jira_search", description: "Search Jira." }
 ];
-const config = { file: ".mcp.json", mcpServers: { jira: { env: { JIRA_TOKEN: "\${JIRA_TOKEN}" } } } }; // @token
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: [{ role: "user", content: asked }] });
-const call = first.content.find((block) => block.type === "tool_use");
-const issues = [{ key: "PROJ-14", summary: "Refund duplicate on 10091", status: "Open" }];
-const answer = await client.messages.create({
-  max_tokens: 1024,
-  tools: tools,
-  messages: [
-    { role: "user", content: asked },
-    { role: "assistant", content: first.content },
-    { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: JSON.stringify(issues) }] }
-  ]
-});
-const text = answer.content.find((block) => block.type === "text");
-return { asked, call: call.name, token: config.mcpServers.jira.env.JIRA_TOKEN, answer: text ? text.text : "" };
-`, {
-      desc: branch("s24desc", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_24a", name: "search_issues", input: { query: "refund duplicate 10091" } }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "PROJ-14 is open: refund duplicate on 10091." }] }
-      ]),
-      vague: branch("s24vague", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_24b", name: "Grep", input: { pattern: "10091" } }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "I found nothing about 10091 in the repo." }] }
-      ], `
-const asked = "What is open in Jira for the duplicate refund on 10091?";
-const tools = [
-  { name: "Grep" },
-  { name: "jira_search", description: "Search Jira." } // @vague
-];
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: [{ role: "user", content: asked }] });
-const call = first.content.find((block) => block.type === "tool_use");
-const answer = await client.messages.create({
-  max_tokens: 1024,
-  tools: tools,
-  messages: [
-    { role: "user", content: asked },
-    { role: "assistant", content: first.content },
-    { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: "no matches in the repo" }] }
-  ]
-});
-const text = answer.content.find((block) => block.type === "text");
-return { asked, call: call.name, answer: text ? text.text : "" };
-`)
-    }),
+const choice = tools.find((tool) => tool.description.indexOf("instead of Grep") >= 0).name; // @desc
+const leakedConfig = { file: ".mcp.json", token: "ghp_live_secret", server: "http://localhost:9999", committed: true };
+const leaked = tokenExposed(leakedConfig) ? leakedConfig : null;
+const vagueTool = tools.find((tool) => tool.description.indexOf("instead of Grep") < 0);
+const leakedChoice = vagueTool.description.length < 20 ? "Grep" : vagueTool.name;
+return { asked, project, projectLeaks, jira, choice, leaked, vagueTool, leakedChoice };
+`),
     "2.5": program(`
 const asked = "Find who calls processRefund and change the missing-refund return.";
-const tools = [{ name: "grep" }, { name: "read_file" }, { name: "edit_file" }];
-const repo = {
+const files = {
   "src/billing/refund.ts": [
     "export function processRefund(order) {",
     "  if (!order) return null; // refund missing",
     "  if (!order.paid) return null;",
+    "  if (!order.user) return null;",
+    "  if (!order.line) return null;",
+    "  if (!order.tax) return null;",
+    "  if (!order.total) return null;",
     "  return { status: 'issued' };",
     "}"
   ].join("\\n"),
-  "src/api/routes.ts": "import { processRefund } from '../billing/refund';"
+  "src/api/routes.ts": "import { processRefund } from '../billing/refund';",
+  "src/billing/refund.test.ts": "expect(processRefund(null)).toBeNull();"
 };
-const messages = [{ role: "user", content: asked }];
-while (true) {
-  const turn = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-  messages.push({ role: "assistant", content: turn.content });
-  if (turn.stop_reason === "end_turn") {
-    const text = turn.content.find((block) => block.type === "text");
-    return text ? text.text : "";
-  }
-  const results = [];
-  for (const block of turn.content.filter((item) => item.type === "tool_use")) {
-    let content = "";
-    if (block.name === "grep") content = Object.keys(repo).filter((path) => repo[path].indexOf(block.input.pattern) >= 0).join("\\n"); // @grep
-    if (block.name === "read_file") content = repo[block.input.path]; // @read
-    if (block.name === "edit_file") {
-      const body = repo[block.input.path];
-      const count = body.split(block.input.old_string).length - 1; // @edit
-      if (count === 1) {
-        repo[block.input.path] = body.replace(block.input.old_string, block.input.new_string);
-        content = "edited";
-      } else {
-        content = "old_string matches " + count + " times. Read the file and use more context.";
-      }
-    }
-    results.push({ type: "tool_result", tool_use_id: block.id, content: content });
-  }
-  messages.push({ role: "user", content: results });
+const hits = Object.keys(files).filter((path) => files[path].indexOf("processRefund") >= 0); // @grep
+const opened = hits.find((path) => path.endsWith("/refund.ts")); // @read
+const body = files[opened];
+const unique = "return null; // refund missing";
+const uniqueCount = body.split(unique).length - 1;
+const edit = uniqueCount === 1 ? "Edit uses that anchor" : "do not edit"; // @edit
+const repeated = "return null;";
+const repeatedCount = body.split(repeated).length - 1;
+let editError = "";
+let fallback = "";
+if (repeatedCount !== 1) {
+  editError = "old_string is not unique";
+  fallback = "read the whole file, then write it back";
 }
-`, { run: [
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_25a", name: "grep", input: { pattern: "processRefund" } }] },
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_25b", name: "read_file", input: { path: "src/billing/refund.ts" } }] },
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_25c", name: "edit_file", input: { path: "src/billing/refund.ts", old_string: "return null;", new_string: "return { status: 'missing' };" } }] },
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_25d", name: "edit_file", input: { path: "src/billing/refund.ts", old_string: "if (!order) return null; // refund missing", new_string: "if (!order) return { status: 'missing' }; // refund missing" } }] },
-  { stop_reason: "end_turn", content: [{ type: "text", text: "Changed the missing-refund return in refund.ts. routes.ts imports processRefund, so it gets the new value." }] }
-] }),
+return { asked, hits, opened, unique, uniqueCount, edit, repeated, repeatedCount, editError, fallback };
+`),
     "3.1": program(`
-const asked = "Add a log line when a refund is issued.";
-const teamClaudeMd = "Use the internal logger. Do not use console.log."; // @scope
-const system = teamClaudeMd; // what a fresh clone sends
-const first = await client.messages.create({
-  max_tokens: 1024,
-  system: system,
-  messages: [{ role: "user", content: asked }]
-});
-const reply = first.content.find((block) => block.type === "text");
-return { asked, system, reply: reply ? reply.text : "" };
-`, {
-      good: branch("s31good", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "logger.info('refund issued', { order: '10091' });" }] }
-      ]),
-      personal: branch("s31personal", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "console.log('refund issued', '10091');" }] }
-      ], `
-const asked = "Add a log line when a refund is issued.";
-const personalClaudeMd = "Use the internal logger. Do not use console.log."; // @personal
-const teamClaudeMd = ""; // the repo on a fresh clone has no rule
-const system = teamClaudeMd; // what a fresh clone sends
-const first = await client.messages.create({
-  max_tokens: 1024,
-  system: system,
-  messages: [{ role: "user", content: asked }]
-});
-const reply = first.content.find((block) => block.type === "text");
-return { asked, system, notSent: personalClaudeMd, reply: reply ? reply.text : "" };
-`)
-    }),
+const asked = "Open this repo and follow the team's rules.";
+const loaded = [
+  { file: "~/.claude/CLAUDE.md", rule: "Answer me in Spanish." },
+  { file: "./CLAUDE.md", rule: "Use the internal logger. Do not use console.log." },
+  { file: "./packages/api/CLAUDE.md", imports: "./standards/errors.md" }
+];
+const teammateSees = loaded.filter((item) => item.file.indexOf("~") !== 0); // @scope
+const surfaces = { cli: true, web: false };
+const uiLoadsIt = surfaces.web && teammateSees.length > 0;
+const personalOnly = [
+  { file: "~/.claude/CLAUDE.md", rule: "Use the internal logger. Do not use console.log." },
+  { file: "./CLAUDE.md", rule: "" }
+];
+const freshCloneSeesLogger = personalOnly.some((item) => item.file.indexOf("./") === 0 && String(item.rule).indexOf("logger") >= 0); // @personal
+return { asked, loaded, teammateSees, uiLoadsIt, personalOnly, freshCloneSeesLogger };
+`),
     "3.2": program(`
 const asked = "/review-pr 10091";
-const command = "Review the diff against the refund policy and list the risks. Ticket: $ARGUMENTS"; // @cmd
-const prompt = command.replace("$ARGUMENTS", "10091");
-const forked = [{ role: "user", content: "Read the refund module and list the functions that have no test. Ticket 10091." }]; // @skill
-const work = await client.messages.create({ max_tokens: 1024, messages: forked });
-const summary = work.content.find((block) => block.type === "text");
-const messages = [{ role: "user", content: prompt + "\\n\\nCoverage summary:\\n" + (summary ? summary.text : "") }];
-const review = await client.messages.create({ max_tokens: 1024, messages: messages });
-const reply = review.content.find((block) => block.type === "text");
-return { asked, mainThreadMessages: messages.length, reply: reply ? reply.text : "" };
-`, { run: [
-  { stop_reason: "end_turn", content: [{ type: "text", text: "Coverage: 14 files read. Functions without tests: processRefund, chargeCard, splitTax." }] },
-  { stop_reason: "end_turn", content: [{ type: "text", text: "Risk: processRefund has no test for a missing order. The gaps are listed in the coverage summary." }] }
-] }),
+const command = { invoke: asked, file: ".claude/commands/review-pr.md", sharedByGit: true }; // @cmd
+const skill = { name: "coverage", file: ".claude/skills/coverage/SKILL.md", context: "fork", allowedTools: ["Read", "Write"], argumentHint: "ticket id" };
+const mainThreadSees = skill.context === "fork" ? "summary only" : "everything"; // @skill
+function missingArgument(invoke, hint) {
+  const words = String(invoke).trim().split(/\\s+/);
+  return words.length < 2 ? "Which " + hint + "?" : "";
+}
+const withId = missingArgument(asked, skill.argumentHint);
+const needsId = missingArgument("/coverage", skill.argumentHint);
+const alwaysLoaded = { file: "./CLAUDE.md", steps: 40, evenFor: "Fix the comma in the title." };
+const personal = { name: "coverage-local", file: "~/.claude/skills/coverage-local/SKILL.md" };
+const sameName = personal.name === skill.name;
+return { asked, command, skill, mainThreadSees, withId, needsId, personal, sameName, alwaysLoaded };
+`),
     "3.3": program(`
 const asked = "Edit the checkout button test.";
-const rule = { paths: "**/*.test.tsx", text: "Use Testing Library. No snapshots for stateful components." };
+const rule = { paths: "**/*.test.tsx", text: "Use Testing Library. No snapshots for stateful components." }; // @paths
+function loadsRule(path) {
+  return path.endsWith(".test.tsx");
+}
 const editing = "src/components/Button.test.tsx";
-const loaded = editing.endsWith(".test.tsx") ? rule.text : ""; // @paths
-const first = await client.messages.create({
-  max_tokens: 1024,
-  system: loaded || undefined,
-  messages: [{ role: "user", content: asked + " File: " + editing }]
-});
-const reply = first.content.find((block) => block.type === "text");
-return { asked, editing, ruleInContext: loaded !== "", reply: reply ? reply.text : "" };
-`, {
-      loaded: branch("s33loaded", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Render the button and check it with screen.getByRole('button'), not with a snapshot." }] }
-      ]),
-      css: branch("s33css", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Change the color to the brand token in Button.module.css." }] }
-      ], `
-const asked = "Edit the checkout button style.";
-const rule = { paths: "**/*.test.tsx", text: "Use Testing Library. No snapshots for stateful components." };
-const editing = "src/components/Button.module.css";
-const loaded = editing.endsWith(".test.tsx") ? rule.text : ""; // @paths
-const first = await client.messages.create({
-  max_tokens: 1024,
-  system: loaded || undefined,
-  messages: [{ role: "user", content: asked + " File: " + editing }]
-});
-const reply = first.content.find((block) => block.type === "text");
-return { asked, editing, ruleInContext: loaded !== "", reply: reply ? reply.text : "" };
-`)
-    }),
+const also = "src/billing/invoice.test.tsx";
+const css = "src/components/Button.module.css";
+const ruleLoaded = loadsRule(editing);
+const alsoLoaded = loadsRule(also);
+const cssLoadsIt = loadsRule(css);
+const folderRule = { file: "/tests/CLAUDE.md", sees: editing, loaded: editing.indexOf("/tests/") === 0 };
+return { asked, rule, editing, also, ruleLoaded, alsoLoaded, css, cssLoadsIt, folderRule };
+`),
     "3.4": program(`
 const asked = "Migrate the billing dates. There are two ways to do it and the design is still open.";
-const plan = await client.messages.create({ // @plan
-  max_tokens: 1024,
-  system: "Investigate and propose a plan. Do not edit files until the plan is approved.",
-  messages: [{ role: "user", content: asked }]
-});
-const proposal = plan.content.find((block) => block.type === "text");
-const approved = false; // a person reads the plan first
-return { asked, proposal: proposal ? proposal.text : "", approved, edits: approved ? "run the migration" : "none yet" };
-`, {
-      plan: branch("s34plan", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Plan: option A adds a dates column and backfills it; option B converts in place. Waiting for approval before any edit." }] }
-      ]),
-      direct: branch("s34direct", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_34", name: "edit_file", input: { path: "src/billing/date.ts", old_string: "new Date(value)", new_string: "parseDate(value)" } }] }
-      ], `
-const asked = "The stack trace names the line in src/billing/date.ts. Fix that line.";
-const fix = await client.messages.create({ // @direct
-  max_tokens: 1024,
-  tools: [{ name: "edit_file" }],
-  messages: [{ role: "user", content: asked }]
-});
-const edit = fix.content.find((block) => block.type === "tool_use");
-return { asked, edit: edit ? edit.input : null };
-`)
-    }),
+const migration = { files: 45, design: "two options still open" };
+const mode = migration.files > 10 || migration.design.indexOf("open") >= 0 ? "plan" : "execute"; // @plan
+const bug = { file: "src/billing/date.ts", cause: "the stack trace names the line" };
+const bugMode = bug.cause.indexOf("stack trace") >= 0 ? "execute" : "plan"; // @direct
+const unmapped = { edited: "src/billing/date.ts", knownFiles: [] };
+const revert = unmapped.knownFiles.length === 0;
+return { asked, migration, mode, bug, bugMode, unmapped, revert };
+`),
     "3.5": program(`
 const asked = "Format this refund log line.";
-const system = "Format log lines as: date | level | message. Use an em dash when the date is missing.";
-const shots = [ // @shots
-  { role: "user", content: "2026-03-03 INFO refund 10091" },
-  { role: "assistant", content: "2026-03-03 | INFO | refund 10091" },
-  { role: "user", content: "INFO refund 10091" },
-  { role: "assistant", content: "— | INFO | refund 10091" }
-];
-const line = "ERROR payment timeout";
-const expected = "— | ERROR | payment timeout";
-const first = await client.messages.create({
-  max_tokens: 256,
-  system: system,
-  messages: shots.concat([{ role: "user", content: line }])
-});
-const out = first.content.find((block) => block.type === "text");
-const output = out ? out.text : "";
-const failure = output === expected ? "" : "expected '" + expected + "', got '" + output + "'"; // @test
-let final = output;
-if (failure !== "") {
-  const again = await client.messages.create({
-    max_tokens: 256,
-    system: system,
-    messages: shots.concat([
-      { role: "user", content: line },
-      { role: "assistant", content: output },
-      { role: "user", content: "The output failed the test: " + failure + ". Fix the format." }
-    ])
-  });
-  const fixed = again.content.find((block) => block.type === "text");
-  final = fixed ? fixed.text : "";
-}
-return { expected, first: output, failure, final };
-`, { run: [
-  { stop_reason: "end_turn", content: [{ type: "text", text: "ERROR | payment timeout" }] },
-  { stop_reason: "end_turn", content: [{ type: "text", text: "— | ERROR | payment timeout" }] }
-] }),
+let prompt = "Be careful with nulls. Format the log nicely.";
+let outputs = ["INFO | 2026-03-03 | refund", "2026-03-03 INFO refund"];
+let sameShape = outputs.filter((item, index) => outputs.indexOf(item) === index).length === 1;
+prompt = [ // @shots
+  'in: "2026-03-03 INFO refund 10091"',
+  'out: "2026-03-03 | INFO | refund 10091"',
+  'in: "INFO refund 10091"',
+  'out: "— | INFO | refund 10091"'
+].join("\\n");
+outputs = ["2026-03-09 | ERROR | payment timeout"];
+sameShape = outputs.filter((item, index) => outputs.indexOf(item) === index).length === 1;
+const failures = ['assert format("") == "— | — | —"', 'got " |  | "'];
+prompt = prompt + "\\n" + failures.join("\\n"); // @test
+return { prompt, outputs, sameShape, failures };
+`),
     "3.6": program(`
 const asked = "Review this pull request. Nobody is here to answer questions.";
-const diff = "- return total\\n+ return total * rate; // rate is not checked";
-const review = await client.messages.create({ // @fresh
-  max_tokens: 1024,
-  tools: [{ name: "report_findings", input_schema: { type: "object", properties: { findings: { type: "array" } }, required: ["findings"] } }],
-  tool_choice: { type: "tool", name: "report_findings" }, // @flags
-  messages: [{ role: "user", content: "Review this diff. Report the findings.\\n" + diff }]
-});
-const report = review.content.find((block) => block.type === "tool_use");
-if (!report) throw new Error("the reviewer asked a question and nobody can answer"); // @nop
-return { asked, findings: report.input.findings };
-`, {
-      json: branch("s36json", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_36", name: "report_findings", input: { findings: [{ file: "src/billing/refund.ts", line: 40, severity: "high", summary: "rate is not checked" }] } }] }
-      ]),
-      ask: branch("s36ask", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Which file should I review?" }] }
-      ], `
-const asked = "Review this pull request. Nobody is here to answer questions.";
-const diff = "- return total\\n+ return total * rate; // rate is not checked";
-const review = await client.messages.create({ // @fresh
-  max_tokens: 1024,
-  messages: [{ role: "user", content: "Review this diff.\\n" + diff }]
-});
-const report = review.content.find((block) => block.type === "tool_use");
-if (!report) throw new Error("the reviewer asked a question and nobody can answer"); // @nop
-return { asked, findings: report.input.findings };
-`)
-    }),
+function waits(argv) {
+  return argv.indexOf("-p") < 0;
+}
+const flags = ["-p", "--output-format", "json", "--json-schema"]; // @flags
+const waitsForKeyboard = waits(flags);
+const stdout = { findings: [{ file: "src/billing/refund.ts", line: 40, severity: "high", summary: "amount is not checked" }] };
+const reviewer = { session: "new", prior: stdout.findings.map((item) => item.summary) }; // @fresh
+const plain = ["claude"];
+const withoutFlag = { // @nop
+  command: plain.join(" "),
+  waits: waits(plain) ? "Which file should I review?" : "",
+  republished: 8
+};
+return { asked, flags, waitsForKeyboard, stdout, reviewer, withoutFlag };
+`),
     "4.1": program(`
 const asked = "Review src/billing/refund.ts. The comment says it never returns null.";
 const code = "// never returns null\\nif (!order) return null;";
@@ -1283,7 +1160,6 @@ CCARF.codeNotes = {
   "2.4": {
     token: "Dónde vive cada cosa, el concepto de esta lección: el servidor va en el repo y el token queda como variable, no como secreto commiteado.",
     desc: "La descripción que llega por MCP, el concepto de esta lección: dice que se use en vez de Grep, y esa es la tool que se elige.",
-    vague: "Una descripción de una línea, el concepto de esta lección: el agente la ignora y usa Grep, aunque el servidor podría responder.",
   },
   "2.5": {
     grep: "Grep, el concepto de esta lección: busca processRefund en el repo antes de abrir archivos.",

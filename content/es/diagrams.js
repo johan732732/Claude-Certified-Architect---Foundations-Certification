@@ -166,16 +166,16 @@ CCARF.diagrams = {
     title: "Qué lee Claude Code al conectar los servidores",
     layout: "program",
     steps: [
-      step("Leer los servidores del equipo", ".mcp.json -> { jira: { env: { JIRA_TOKEN: '${JIRA_TOKEN}' } } }", "El archivo se commitea. El secreto queda en el entorno de cada persona."),
+      step("Leer los servidores del equipo", ".mcp.json -> { github: { token: '${GITHUB_TOKEN}' } }", "El archivo se commitea. El secreto queda en el entorno de cada persona."),
       step("Leer los servidores de esta persona", "~/.claude.json", "Pruebas y servidores personales no entran al repo."),
       step("Al conectar, descubrir todas las tools", "tools = union(servidores)", "Quedan disponibles a la vez. El total importa."),
       ask("¿La integración ya existe, como Jira?", null, [
         path("Sí", "Se usa el servidor de la comunidad.", "good", "end"),
         path("El flujo es solo de este equipo", "Ahí se escribe un servidor custom.", "accent", "end"),
       ]),
-      ask("¿La tool de Jira se distingue de Grep?", null, [
-        path("search_issues describe claves y resúmenes", "El modelo la elige cuando el dato vive en Jira.", "good", "end"),
-        path("Solo jira_search: Search Jira.", "Grep en el repo parece más obvio y no encuentra PROJ-14.", "bad", "end"),
+      ask("¿Hace falta el catálogo o una acción?", null, [
+        path("Catálogo", "Se lee un resource: issues, docs, esquema.", "accent", "end"),
+        path("Acción", "Se llama una tool. Si su descripción es una línea, el agente puede ignorarla y usar Grep.", "warn", "end"),
       ]),
     ],
   },
@@ -244,8 +244,8 @@ CCARF.diagrams = {
     layout: "program",
     steps: [
       ask("¿El cambio toca muchos archivos o el diseño sigue abierto?", null, [
-        path("Migración con dos opciones aún abiertas", "system pide plan; la respuesta es texto, no edit_file.", "accent", "next"),
-        path("Un bug de un archivo, con el stack trace claro", "edit_file en la primera create. Un plan aquí solo agrega demora.", "good", "end"),
+        path("Migración de más de 45 archivos, o dos formas de integrar", "Entra plan mode. El Explore subagent devuelve el mapa y el chat no se llena de listas.", "accent", "next"),
+        path("Un bug de un archivo, con el stack trace claro", "Se edita directo. Un plan aquí solo agrega demora.", "good", "end"),
       ]),
       step("Con el plan cerrado, implementar", "Ejecución directa de lo que ya se decidió", "Empezar a editar la migración antes de este paso obliga a deshacer cuando aparece un servicio que compartía el tipo."),
     ],
@@ -273,11 +273,11 @@ CCARF.diagrams = {
     title: "El job de CI, paso a paso",
     layout: "program",
     steps: [
-      step("El workflow llama a la API sin teclado", "tool_choice: report_findings + input_schema", "Sin forzar tool, el modelo pregunta qué archivo mirar y el job se queda esperando."),
-      step("Un programa lee el tool_use y comenta el pull request", "for hallazgo in report.input.findings: comentar(pr, hallazgo)"),
-      ask("¿El revisor puede hacer preguntas?", null, [
-        path("Sí, stop_reason end_turn con texto", "El job lanza error: nadie responde.", "bad", "end"),
-        path("No: obliga report_findings", "Otro programa lee findings sin interpretar prosa.", "good", "next"),
+      step("El workflow llama a Claude sin teclado", "claude -p --output-format json --json-schema schema.json", "Sin -p, Claude pregunta qué archivo mirar y el job se queda esperando."),
+      step("Un programa lee el JSON y comenta el pull request", "for hallazgo in json: comentar(pr, hallazgo.linea)"),
+      ask("¿Qué instancia revisa el parche?", null, [
+        path("La misma sesión que lo escribió", "Conserva su razonamiento y pasa por alto su propio fallo.", "bad", "end"),
+        path("Una instancia nueva", "No arrastra ese razonamiento.", "good", "next"),
       ]),
       step("En el commit siguiente, el prompt trae lo ya dicho", "hallazgos_previos + 'reporta solo lo nuevo o lo que sigue abierto'"),
       step("Si el job genera tests, adjunta los que ya existen", "Así no propone escenarios cubiertos."),

@@ -506,245 +506,193 @@ load_document(url):
   },
   "2.4": {
     title: "Lo que queda en git y lo que vuelve de Jira",
-    fork: "¿La descripción de search_issues gana a Grep?",
-    askAfter: 1,
-    goodWhen: "JIRA_TOKEN como ${JIRA_TOKEN} y search_issues",
-    badWhen: "Grep en el repo",
+    fork: "¿El token viaja en el archivo del repo?",
+    askAfter: 0,
+    goodWhen: "El archivo guarda ${GITHUB_TOKEN} y Jira es de comunidad",
+    badWhen: "El secreto queda en git",
     good: lane([
-      send("Preguntan qué hay abierto en Jira por el reembolso duplicado del 10091.", `user: "What is open in Jira for the duplicate refund on 10091?"
+      send("Preguntan qué hay abierto en Jira por el reembolso duplicado del 10091. El repo declara el servidor y el token no va en el archivo.", `user: "What is open in Jira for the duplicate refund on 10091?"
 .mcp.json
-mcpServers:
-  jira:
-    env:
-      JIRA_TOKEN: "\${JIRA_TOKEN}"`),
-      back("El modelo elige search_issues por la descripción, no Grep.", `{
-  "stop_reason": "tool_use",
-  "content": [
-    { "type": "tool_use", "id": "toolu_24a", "name": "search_issues", "input": { "query": "refund duplicate 10091" } }
-  ]
-}`),
-      act("Se pega el tool_result y se llama otra vez para sintetizar.", `tool_result:
-[{"key":"PROJ-14","summary":"Refund duplicate on 10091","status":"Open"}]
-POST /v1/messages # with full history`),
-      back("La respuesta cita el ticket abierto.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "PROJ-14 is open: refund duplicate on 10091." }
-  ]
-}`),
-      stop("Un experimento personal va en ~/.claude.json. El secreto no se commitea."),
+github:
+  token: "\${GITHUB_TOKEN}"
+# committed
+# each person exports GITHUB_TOKEN locally`),
+      back("Jira es una integración que ya existe, así que se usa el servidor de la comunidad. El resource trae el catálogo sin gastar una tool.", `resource jira.list_open_issues ->
+  - PROJ-14 "Refund duplicate on 10091"
+  - PROJ-15 "Address change stuck"`),
+      act("La descripción dice qué devuelve, y el agente la prefiere frente a Grep cuando el dato vive en Jira.", `tool search_issues
+description: "Returns open Jira issues with key, summary, and status. Use this instead of Grep when the fact lives in Jira."
+-> PROJ-14`),
+      stop("Un experimento personal va en ~/.claude.json, no en el archivo del equipo."),
     ]),
     bad: lane([
-      send("En el menú hay Grep y una descripción vaga de Jira.", `tools:
-  - Grep
-  - jira_search: "Search Jira."`),
-      back("El modelo busca en el repo y no encuentra el ticket.", `{
-  "stop_reason": "tool_use",
-  "content": [
-    { "type": "tool_use", "name": "Grep", "input": { "pattern": "10091" } }
-  ]
-}
-tool_result: "no matches in the repo"`),
-      fail("El dato vive en Jira, no en git. Sin descripción que lo diga, Grep parece la opción obvia."),
+      send("El secreto queda en el archivo que se commitea, y un servidor a medias entra al proyecto.", `.mcp.json
+github:
+  token: "ghp_live_secret"
+experimental-jira:
+  url: "http://localhost:9999"`),
+      back("Quien clona se lleva la credencial. La tool de una línea pierde contra Grep.", `tool jira_search
+description: "Search Jira."
+agent chooses Grep, even though the issue is in Jira`),
+      fail("Además se construye un servidor custom para el Jira de siempre, cuando uno de comunidad ya cubre ese flujo."),
     ]),
   },
   "2.5": {
     title: "Encontrar processRefund y cambiar un return",
     fork: "¿El texto del Edit aparece una sola vez?",
-    askAfter: 3,
-    goodWhen: "grep, read_file, edit_file en un while",
-    badWhen: "old_string no es único",
+    goodWhen: "El ancla es única y Edit la usa",
+    badWhen: "return null está en seis funciones",
     good: lane([
-      send("Piden encontrar quién llama processRefund y cambiar el return del reembolso que falta.", `user: "Find who calls processRefund and change the missing-refund return."
-while (true) {
-  turn = await client.messages.create({ tools, messages });
-  ...
-}`),
-      back("Primero grep, luego read_file.", `tool_use: grep { pattern: "processRefund" }
-tool_use: read_file { path: "src/billing/refund.ts" }`),
-      act("El primer edit_file usa un ancla demasiado corta y el mock cuenta cuántas veces aparece.", `edit_file
-old_string: "return null;"
-tool_result: "old_string matches 2 times. Read the file and use more context."`),
-      back("Un ancla más larga edita solo la línea correcta.", `edit_file
-old_string: "if (!order) return null; // refund missing"
-tool_result: "edited"`),
-      back("El bucle termina con texto para el usuario.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Changed the missing-refund return in refund.ts..." }
-  ]
-}`),
-      stop("Cada vuelta: assistant en messages, tool_result, y otra create. No se lee el repo entero al empezar."),
+      send("Piden encontrar processRefund y cambiar el return del reembolso que falta. Se busca un texto, no un nombre de archivo.", `user: "Find processRefund and change the return that means the refund is missing."
+Grep "processRefund"
+include: "**/*.ts"`),
+      back("Aparecen tres archivos. Se abre el que define la función y se siguen sus imports.", `src/billing/refund.ts
+src/api/routes.ts
+src/billing/refund.test.ts
+-> Read src/billing/refund.ts`),
+      act("El cuerpo que se quiere cambiar aparece una sola vez, así que Edit lo usa de ancla. Los tests se listan por nombre.", `Edit src/billing/refund.ts
+old: "return null; // refund missing"
+new: "return { status: 'missing', order_id }"
+Glob "**/*.test.tsx"`),
+      stop("No se lee el repositorio entero al empezar."),
     ]),
     bad: lane([
-      send("Se insiste en edit_file con old_string que aparece varias veces.", `edit_file
-old_string: "return null;"
-# count > 1`),
-      back("La tool devuelve error de unicidad.", `tool_result: "old_string matches 6 times. Read the file and use more context."`),
-      fail("El camino fiable es read_file y un ancla con contexto. Pegar 14 archivos en un solo prompt tampoco ayuda."),
+      send("El ancla no es única, y aun así se pide un Edit.", `Edit src/billing/refund.ts
+old: "return null;"
+# that string is in six functions`),
+      back("La edición falla o cambia la función que no era.", `error: "old_string is not unique" `),
+      fail("El camino fiable es Read del archivo completo y Write con el contenido ya modificado. Empezar leyendo todas las carpetas llena la ventana con archivos que no hacían falta."),
     ]),
   },
   "3.1": {
     title: "Qué memoria carga al abrir la carpeta",
-    fork: "¿La regla del logger va en system?",
-    askAfter: 1,
-    goodWhen: "system con la regla del equipo",
-    badWhen: "La regla personal no se envía",
+    fork: "¿Dónde vive la instrucción del equipo?",
+    goodWhen: "En el CLAUDE.md del repo",
+    badWhen: "En el archivo personal",
     good: lane([
-      send("Piden añadir un log cuando sale un reembolso. La regla del equipo viaja en system, como un CLAUDE.md del repo.", `user: "Add a log line when a refund is issued."
-POST /v1/messages
-{
-  "system": "Use the internal logger. Do not use console.log.",
-  "messages": [{ "role": "user", "content": "..." }]
-}`),
-      back("La respuesta usa logger, no console.log.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "logger.info('refund issued', { order: '10091' });" }
-  ]
-}`),
-      stop("En Claude Code, ./CLAUDE.md alimenta system. ~/.claude/CLAUDE.md es solo de esa persona."),
+      send("Alguien abre el repo y pide seguir las reglas del equipo. Claude Code junta tres archivos, cada uno para un público distinto.", `user: "Open this repo and follow the team's rules."
+load ~/.claude/CLAUDE.md
+  "Answer me in Spanish."
+load ./CLAUDE.md
+  "Use the internal logger. Do not use console.log."
+load ./packages/api/CLAUDE.md
+  @import ./standards/errors.md`),
+      back("/memory muestra qué quedó cargado en esta sesión.", `/memory
+  user: ~/.claude/CLAUDE.md
+  project: ./CLAUDE.md
+  dir: ./packages/api/CLAUDE.md -> standards/errors.md
+  not loaded: packages/ui (no error-format standard)`),
+      stop("El logger viaja con el git. El idioma se queda en la máquina de una persona. El paquete de la UI no arrastra el estándar de la API."),
     ]),
     bad: lane([
-      send("La regla vive en el CLAUDE.md personal, pero un clon fresco manda system vacío.", `system: ""
-# personalClaudeMd has the logger rule, notSent`),
-      back("Sin la regla en system, el modelo escribe console.log.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "console.log('refund issued', '10091');" }
-  ]
-}`),
-      fail("El fallo es de ubicación. La frase tiene que estar en el CLAUDE.md del repo, no solo en la máquina de alguien."),
+      send("La instrucción del equipo se escribió en el archivo personal.", `~/.claude/CLAUDE.md
+  "Use the internal logger. Do not use console.log."
+./CLAUDE.md
+  (no logger rule)`),
+      back("En la máquina nueva, /memory no muestra esa frase dentro del proyecto.", `/memory on a fresh clone
+  project: ./CLAUDE.md
+  logger rule: absent
+agent writes console.log`),
+      fail("El fallo es de ubicación, no de redacción. Se mueve la frase al CLAUDE.md del repo."),
     ]),
   },
   "3.2": {
     title: "Un comando compartido y un skill que no ensucia el chat",
-    fork: "¿El skill corre aparte del hilo principal?",
-    askAfter: 1,
-    goodWhen: "/review-pr y cobertura en un create aparte",
+    fork: "¿Ese procedimiento se carga en toda sesión?",
+    askAfter: 0,
+    goodWhen: "Solo cuando se pide el comando o el skill",
     badWhen: "Los cuarenta pasos viven en CLAUDE.md",
     good: lane([
-      send("La persona escribe /review-pr 10091. El comando expande el prompt del ticket.", `asked: "/review-pr 10091"
-prompt: "Review the diff against the refund policy... Ticket: 10091"`),
-      act("El skill de cobertura corre en un messages.create aparte y devuelve resumen.", `POST /v1/messages
-messages: [{ role: "user", content: "Read the refund module and list functions without tests. Ticket 10091." }]`),
-      back("El resumen de cobertura entra en el hilo del review.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Coverage: 14 files read. Functions without tests: processRefund..." }
-  ]
-}`),
-      back("El review principal cita el riesgo con ese resumen.", `POST /v1/messages
-messages: [{ role: "user", content: prompt + "\\n\\nCoverage summary:\\n..." }]
--> "Risk: processRefund has no test for a missing order."`),
-      stop("El comando y el skill no cargan en cada sesión como CLAUDE.md. Solo cuando la tarea lo pide."),
+      send("La persona escribe /review-pr 10091. El archivo está en el repo, así que el equipo lo tiene al clonar.", `user: "/review-pr 10091"
+file: .claude/commands/review-pr.md`),
+      act("El skill de cobertura es ruidoso. context fork lo corre aparte y allowed-tools le cierra el resto.", `SKILL.md
+context: fork
+allowed-tools: [Read, Write]
+argument-hint: "ticket id"
+-> subagent returns a summary, not the full log`),
+      back("Sin el id del ticket, el skill se lo pide antes de seguir.", `user: /coverage
+assistant: "Which ticket id?"`),
+      stop("CLAUDE.md sigue cargándose en toda sesión. Este procedimiento no: solo cuando la tarea lo pide."),
     ]),
     bad: lane([
       send("Los cuarenta pasos de la migración viven en el archivo que se carga siempre.", `./CLAUDE.md += 40-step migration guide
 user: "Fix the comma in the title."
 # the 40 steps are in this call too`),
-      fail("Un comando personal en .claude/commands/ no lo hereda el equipo. Un skill personal con el mismo nombre que el del equipo parte el flujo."),
+      fail("Un comando personal guardado en .claude/commands/ se lo hereda el equipo. Un skill personal con el mismo nombre que el del equipo hace que cada quien pruebe un flujo distinto."),
     ]),
   },
   "3.3": {
     title: "La regla entra solo si el archivo coincide",
     fork: "¿El archivo coincide con el glob?",
-    askAfter: 1,
-    goodWhen: "system con la regla solo en *.test.tsx",
-    badWhen: "Un .css no carga la regla de tests",
+    askAfter: 0,
+    goodWhen: "El test carga la regla, esté en la carpeta que esté",
+    badWhen: "El CLAUDE.md de /tests no ve ese archivo",
     good: lane([
-      send("Piden editar el test del botón. El glob **/*.test.tsx decide si la regla va en system.", `editing: "src/components/Button.test.tsx"
-rule.paths: "**/*.test.tsx"
-POST /v1/messages
-{
-  "system": "Use Testing Library. No snapshots for stateful components.",
-  "messages": [{ "role": "user", "content": "Edit the checkout button test. File: ..." }]
-}`),
-      back("La propuesta sigue Testing Library.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Render the button and check it with screen.getByRole('button'), not with a snapshot." }
-  ]
-}`),
+      send("Piden editar el test del botón de checkout. Ese archivo no vive en la carpeta /tests.", `user: "Edit the checkout button test."
+Edit src/components/Button.test.tsx`),
+      act("Mira los globs antes de meter reglas al contexto.", `.claude/rules/testing.md
+paths:
+  - "**/*.test.tsx"
+rule: "Use Testing Library. No snapshots for stateful components."`),
+      back("El nombre coincide, esté en la carpeta que esté. Un archivo de estilos no carga esa regla.", `Button.test.tsx -> rule loaded
+src/billing/invoice.test.tsx -> rule loaded
+src/components/Button.module.css -> rule not loaded`),
       stop("Mañana el test se mueve de carpeta y el glob sigue coincidiendo. La regla no iba por ubicación."),
     ]),
     bad: lane([
-      send("Piden editar estilos. El mismo glob no coincide, así que system no lleva la regla.", `editing: "src/components/Button.module.css"
-loaded: ""
-system: undefined`),
-      back("Sin la regla de tests, el modelo habla de color de marca.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Change the color to the brand token in Button.module.css." }
-  ]
-}`),
-      fail("Un CLAUDE.md solo en /tests no ve archivos junto al componente. Hace falta el glob en .claude/rules."),
+      send("La convención se escribió en el CLAUDE.md de una sola carpeta.", `/tests/CLAUDE.md
+  "Use Testing Library."
+Edit src/components/Button.test.tsx`),
+      back("Ese archivo no pasa por /tests, así que la regla no entra.", `context rules: []
+proposal: add a snapshot test`),
+      fail("Hace falta una regla por glob, no otra copia del CLAUDE.md en cada carpeta donde aparezca un test."),
     ]),
   },
   "3.4": {
     title: "Planear la migración, editar el bug de una línea",
     fork: "¿El cambio es grande o el diseño sigue abierto?",
-    askAfter: 1,
-    goodWhen: "system de plan y texto, sin edit_file",
-    badWhen: "edit_file directo en la migración",
+    askAfter: 0,
+    goodWhen: "Plan mode y, ya cerrado, editar",
+    badWhen: "Se edita la migración sin mapa",
     good: lane([
-      send("Piden migrar las fechas de billing. Hay dos formas y el diseño sigue abierto.", `user: "Migrate the billing dates. There are two ways to do it and the design is still open."
-POST /v1/messages
-{
-  "system": "Investigate and propose a plan. Do not edit files until the plan is approved.",
-  "messages": [{ "role": "user", "content": "..." }]
-}`),
-      back("La respuesta es un plan, no un tool_use de edit_file.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Plan: option A adds a dates column... Waiting for approval before any edit." }
-  ]
-}`),
-      stop("Un bug de una línea con stack trace claro llama a edit_file directo. La migración abierta no."),
+      send("Piden migrar las fechas de billing. Hay dos formas y el diseño sigue abierto, así que entra plan mode y no el editor.", `user: "Migrate the billing dates. There are two ways to do it and the design is still open."
+plan mode
+Explore subagent: "who shares the BillingDate type?"`),
+      back("El subagente devuelve el mapa. El chat no se llena de listas de archivos.", `summary:
+  services sharing the type: [billing, invoices, refunds]
+  option A needs a new queue
+  option B reuses the current worker`),
+      act("Con el diseño cerrado, la implementación ya es ejecución directa.", `direct edit, file by file, of the chosen option`),
+      stop("Al día siguiente, un bug de una línea con stack trace claro no entra a plan mode: se corrige en el archivo."),
     ]),
     bad: lane([
-      send("Con el diseño abierto, el modelo recibe tools y edita de entrada.", `user: "The stack trace names the line in src/billing/date.ts. Fix that line."
-POST /v1/messages
-{
-  "tools": [{ "name": "edit_file" }],
-  "messages": [...]
-}`),
-      back("edit_file corre antes de que nadie aprobó un plan.", `{
-  "stop_reason": "tool_use",
-  "content": [
-    { "type": "tool_use", "name": "edit_file", "input": { "path": "src/billing/date.ts", ... } }
-  ]
-}`),
-      fail("Empezar a editar una migración de 45 archivos sin mapa obliga a deshacer cuando aparece un tipo compartido."),
+      send("La misma migración se empieza a editar sin mapa.", `Edit src/billing/date.ts
+# 45 files still unknown`),
+      back("A la mitad aparece que tres servicios comparten el tipo.", `refunds/date.ts imports BillingDate
+invoices/date.ts imports BillingDate
+-> revert the edits already made`),
+      fail("El otro extremo también falla: mandar a un plan largo una validación de fecha en una función conocida solo agrega demora."),
     ]),
   },
   "3.5": {
     title: "Tres ejemplos, y el fallo del test en la vuelta siguiente",
     fork: "¿La prosa fija el formato?",
-    askAfter: 2,
-    goodWhen: "Shots en messages y el string del fallo",
+    askAfter: 0,
+    goodWhen: "Tres pares de entrada y salida, y el fallo del test",
     badWhen: "Se repite la advertencia y no hay una salida",
     good: lane([
-      send("Piden formatear una línea del log. El system fija la regla y los shots van en messages.", `system: "Format log lines as: date | level | message. Use an em dash when the date is missing."
-shots: user/assistant pairs in messages
-line: "ERROR payment timeout"`),
-      send("La primera create devuelve un formato casi correcto.", `POST /v1/messages
-messages: shots.concat([{ role: "user", content: "ERROR payment timeout" }])`),
-      back("Falta el guion en la fecha ausente.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "ERROR | payment timeout" }
-  ]
-}`),
-      act("El fallo del test se pega en el mensaje siguiente, no una advertencia suelta.", `failure: "expected '— | ERROR | payment timeout', got 'ERROR | payment timeout'"
-next user: "The output failed the test: ... Fix the format."`),
-      back("La segunda create corrige el formato.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "— | ERROR | payment timeout" }
-  ]
-}`),
-      stop("El nulo y el formateador que asume fecha van en el mismo mensaje. Un bug de estilos aparte, en el siguiente."),
+      send("Piden formatear una línea del log de reembolsos. La prosa daba un formato distinto cada vez, así que se pegan tres pares, incluido el campo vacío.", `user: "Format this refund log line."
+user: |
+  Format this log line.
+  in: "2026-03-03 INFO refund 10091"
+  out: "2026-03-03 | INFO | refund 10091"
+  in: "INFO refund 10091"
+  out: "— | INFO | refund 10091"`),
+      back("La corrida siguiente ya no inventa el orden.", `out: "2026-03-09 | ERROR | payment timeout"`),
+      act("El test se escribió antes. El fallo se pega en el mensaje siguiente, no un “ten cuidado”.", `assert format("") == "— | — | —"
+FAIL: got " |  | "
+next user message: the assertion, the input, and the got value`),
+      stop("El nulo y el formateador que asume una fecha van en el mismo mensaje, porque se afectan. Un bug de estilos, que no tiene que ver, va en el mensaje de después."),
     ]),
     bad: lane([
       send("Se repite la advertencia y no se muestra ninguna salida.", `user: "Be careful with nulls. Format the log nicely."
@@ -757,36 +705,32 @@ run 2: "2026-03-03 INFO refund"`),
   "3.6": {
     title: "El job del pull request, sin teclado",
     fork: "¿El job puede hacer preguntas?",
-    askAfter: 1,
-    goodWhen: "tool_choice report_findings y conversación nueva",
-    badWhen: "Responde con texto y pregunta",
+    askAfter: 0,
+    goodWhen: "claude -p y una instancia nueva",
+    badWhen: "Sin -p, y la misma sesión se revisa",
     good: lane([
-      send("Piden revisar el pull request y no hay nadie para contestar. tool_choice obliga a report_findings.", `user: "Review this pull request. Nobody is here to answer questions."
-POST /v1/messages
-{
-  "tools": [{ "name": "report_findings", "input_schema": { ... } }],
-  "tool_choice": { "type": "tool", "name": "report_findings" },
-  "messages": [{ "role": "user", "content": "Review this diff. Report the findings.\\n..." }]
-}`),
-      back("El hallazgo sale como tool_use, no como pregunta.", `{
-  "stop_reason": "tool_use",
-  "content": [
-    { "type": "tool_use", "name": "report_findings", "input": { "findings": [{ "file": "src/billing/refund.ts", "line": 40, "severity": "high", "summary": "rate is not checked" }] } }
+      send("Piden revisar el pull request y no hay nadie para contestar. -p hace que Claude termine, y el schema fija la forma del JSON.", `user: "Review this pull request. Nobody is here to answer questions."
+claude -p --output-format json --json-schema schema.json
+prompt: "Review this diff. Report only new findings."
+schema finding:
+  file, line, severity, summary`),
+      back("Otro programa lee ese JSON y comenta el diff. Quien revisa es una instancia nueva, no la que escribió el parche.", `{
+  "findings": [
+    { "file": "src/billing/refund.ts", "line": 40, "severity": "high", "summary": "amount is not checked" }
   ]
 }`),
-      act("Si no hay tool_use, el código lanza error: nadie puede responder.", `if (!report) throw new Error("the reviewer asked a question and nobody can answer");`),
-      stop("En CI, -p es el concepto: terminar sin teclado. Aquí el mismo contrato se fuerza con tool_choice."),
+      act("En el commit siguiente se pegan los hallazgos ya dichos, y los tests que ya existen.", `previous: ["amount is not checked"]
+instruction: "report only what is new or still open"
+existing tests: refund.test.ts`),
+      stop("Sin -p, el job se queda esperando “which file?”. Esa es la falla de CI."),
     ]),
     bad: lane([
-      send("Sin tool_choice, el modelo puede contestar con texto.", `POST /v1/messages
-# no tools forced`),
-      back("Pregunta qué archivo mirar. El pipeline no tiene quién responda.", `{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "text", "text": "Which file should I review?" }
-  ]
-}
--> throw new Error(...)`),
+      send("El workflow llama a Claude sin -p, y la sesión que escribió el parche es la que lo revisa.", `claude
+# waits for a person
+# same session that authored the patch`),
+      back("Pregunta qué archivo mirar. El pipeline no tiene quién responda. El re-review, sin los comentarios previos, publica otra vez los mismos ocho.", `stdout: "Which file should I review?"
+job: waiting
+comments: the same 8 findings again`),
       fail("Generar tests sin adjuntar los archivos de test actuales propone escenarios que ya estaban cubiertos."),
     ]),
   },
