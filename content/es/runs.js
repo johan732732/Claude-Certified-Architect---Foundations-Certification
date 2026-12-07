@@ -353,88 +353,47 @@ return { asked, rule, call, hook, over, result };
     }),
     "1.6": program(`
 const asked = "Review this change. Look at each file, then at what crosses between them.";
-const files = {
-  "src/invoice.ts": 'const total = tax(order.amount); // order.amount is the string "48.20"',
-  "src/tax.ts": "export function tax(amount: number) { return amount * 0.21; }"
+const files = ["src/invoice.ts", "src/tax.ts"];
+const pass1 = files.map((file) => ({ file: file, found: "local bugs" }));
+const pass2 = { // @chain
+  input: pass1.map((item) => item.file + ": " + item.found).join("\\n"),
+  lookFor: "data that leaves one file and enters another"
 };
-const findings = [];
-for (const file of Object.keys(files)) { // @pass
-  const pass = await client.messages.create({
-    max_tokens: 512,
-    messages: [{ role: "user", content: "Review only this file for local bugs:\\n" + files[file] }]
-  });
-  const text = pass.content.find((block) => block.type === "text");
-  findings.push(file + ": " + (text ? text.text : ""));
-}
-const cross = await client.messages.create({ // @chain
-  max_tokens: 512,
-  messages: [{ role: "user", content: "Now check what crosses between these files:\\n" + findings.join("\\n") }]
-});
-const answer = cross.content.find((block) => block.type === "text");
-return { asked, findings, answer: answer ? answer.text : "" };
+const openAsk = "Add tests to this legacy repo.";
+const openPlan = ["map the tree", "mark what is used most", "rewrite the plan when a dependency appears"]; // @adapt
+return { asked, pass1, pass2, openAsk, openPlan };
 `, {
-      fixed: branch("s16fixed", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Local: order.amount is a string, but tax() expects a number." }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Local: none." }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Across the files: tax() receives a string from invoice.ts and multiplies it as if it were a number. Convert the type in invoice.ts." }] }
-      ]),
-      open: branch("s16open", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_16a", name: "list_tree", input: {} }] },
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_16b", name: "read_file", input: { path: "src/api/routes.ts" } }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Plan: first tests for src/billing/refund.ts, because routes.ts depends on it. The rest of the plan is rewritten after that." }] }
-      ], `
+      fixed: branch("s16fixed"),
+      open: branch("s16open", [], `
 const asked = "Add tests to this legacy repo. The steps are not known yet.";
-const tools = [{ name: "list_tree" }, { name: "read_file" }];
-const tree = ["src/billing/refund.ts", "src/billing/invoice.ts", "src/api/routes.ts"];
-const contents = { "src/api/routes.ts": "import { processRefund } from '../billing/refund';" };
-const messages = [{ role: "user", content: asked }];
-while (true) {
-  const turn = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages }); // @adapt
-  messages.push({ role: "assistant", content: turn.content });
-  if (turn.stop_reason === "end_turn") {
-    const text = turn.content.find((block) => block.type === "text");
-    return text ? text.text : "";
-  }
-  const results = turn.content.filter((block) => block.type === "tool_use").map((block) => ({
-    type: "tool_result",
-    tool_use_id: block.id,
-    content: block.name === "list_tree" ? tree.join("\\n") : (contents[block.input.path] || "not found")
-  }));
-  messages.push({ role: "user", content: results });
-}
+const chain = ["scan", "test the service layer", "cannot be skipped"]; // @fixed
+const repo = { serviceLayer: false };
+const step = chain.find((item) => item.indexOf("service layer") >= 0);
+const place = chain.indexOf(step) + 1;
+const stuck = step && !repo.serviceLayer
+  ? "step " + place + " asks for a layer the repo does not have"
+  : "";
+return { asked, chain, repo, step, stuck };
 `)
     }),
     "1.7": program(`
 const asked = "Resume billing-refactor. src/invoice.ts changed since Monday.";
-const session = [
-  { role: "user", content: "Analyze billing-refactor. Keep the plan." },
-  { role: "assistant", content: [{ type: "tool_use", id: "toolu_17a", name: "read_file", input: { path: "src/invoice.ts" } }] },
-  { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_17a", content: "export function charge(order) { return String(order.total); }" }] },
-  { role: "assistant", content: [{ type: "text", text: "Keep parsing the string that charge() returns." }] }
-];
-const messages = session.concat([{ role: "user", content: asked }]); // @resume
-const answer = await client.messages.create({ max_tokens: 1024, messages: messages });
-const fork = session.concat([{ role: "user", content: "Compare a second design: round in the database." }]); // @fork
-const alt = await client.messages.create({ max_tokens: 1024, messages: fork });
-return { asked, sessionSize: session.length, answer: answer.content, alt: alt.content };
+const session = { id: "billing-refactor" };
+const changedFile = "src/invoice.ts";
+const told = asked.indexOf(changedFile) >= 0;
+const reread = told ? changedFile : null; // @resume
+const branch = { id: "compare-designs", parent: session.id, original: "untouched" }; // @fork
+return { asked, session, told, reread, branch };
 `, {
-      named: branch("s17named", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "charge() changed since Monday. Read src/invoice.ts again before you keep the plan." }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Design B: round in the database, and leave invoice.ts as it is." }] }
-      ]),
-      silent: branch("s17silent", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Keep parsing the string that charge() returns." }] }
-      ], `
+      named: branch("s17named"),
+      silent: branch("s17silent", [], `
 const asked = "Resume billing-refactor. It is faster than starting over.";
-const session = [
-  { role: "user", content: "Analyze billing-refactor. Keep the plan." },
-  { role: "assistant", content: [{ type: "tool_use", id: "toolu_17a", name: "read_file", input: { path: "src/invoice.ts" } }] },
-  { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_17a", content: "export function charge(order) { return String(order.total); }" }] },
-  { role: "assistant", content: [{ type: "text", text: "Keep parsing the string that charge() returns." }] }
-];
-const messages = session.concat([{ role: "user", content: asked }]); // @silent
-const answer = await client.messages.create({ max_tokens: 1024, messages: messages });
-return { asked, sessionSize: session.length, answer: answer.content };
+const session = { id: "billing-refactor" };
+const changed = "payments.ts now returns a number, not a string";
+const told = asked.indexOf("payments.ts") >= 0; // @silent
+const oldResult = "payments.charge -> string";
+const proposal = told ? "use the number" : "keep parsing the string";
+return { asked, session, changed, told, oldResult, proposal };
 `)
     }),
     "2.1": program(`
@@ -743,77 +702,33 @@ return { asked, flags, waitsForKeyboard, stdout, reviewer, withoutFlag };
 `),
     "4.1": program(`
 const asked = "Review src/billing/refund.ts. The comment says it never returns null.";
-const code = "// never returns null\\nif (!order) return null;";
-const criterion = "Flag a comment only when it contradicts the code. Ignore style and spelling."; // @criterion
-const review = await client.messages.create({
-  max_tokens: 1024,
-  system: criterion,
-  tools: [{ name: "report_findings", input_schema: { type: "object", properties: { findings: { type: "array" } }, required: ["findings"] } }],
-  tool_choice: { type: "tool", name: "report_findings" },
-  messages: [{ role: "user", content: asked + "\\n" + code }]
-});
-const report = review.content.find((block) => block.type === "tool_use");
-return { asked, findings: report ? report.input.findings : [] };
-`, {
-      criterion: branch("s41criterion", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_41a", name: "report_findings", input: { findings: [{ file: "src/billing/refund.ts", line: 1, severity: "high", summary: "the comment says never null, the code returns null" }] } }] }
-      ]),
-      vague: branch("s41vague", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_41b", name: "report_findings", input: { findings: [{ summary: "extra comma", severity: "low" }, { summary: "rename this local variable", severity: "low" }, { summary: "comment could be clearer", severity: "low" }, { summary: "line too long", severity: "low" }] } }] }
-      ], `
-const asked = "Review src/billing/refund.ts. The comment says it never returns null.";
-const code = "// never returns null\\nif (!order) return null;";
-const criterion = "Be conservative."; // @vague
-const review = await client.messages.create({
-  max_tokens: 1024,
-  system: criterion,
-  tools: [{ name: "report_findings", input_schema: { type: "object", properties: { findings: { type: "array" } }, required: ["findings"] } }],
-  tool_choice: { type: "tool", name: "report_findings" },
-  messages: [{ role: "user", content: asked + "\\n" + code }]
-});
-const report = review.content.find((block) => block.type === "tool_use");
-return { asked, findings: report ? report.input.findings : [] };
-`)
-    }),
+const criterion = "Flag a comment only when it contradicts the code."; // @criterion
+const comment = "never returns null";
+const body = "return null";
+const contradicts = comment.indexOf("never") >= 0 && comment.indexOf("null") >= 0 && body.indexOf("return null") >= 0;
+const flagged = contradicts ? { file: "src/billing/refund.ts", severity: "high" } : null;
+const styleText = "return null; ";
+const codeText = "return null;";
+const styleContradicts = styleText.trim() !== codeText.trim();
+const style = styleContradicts ? "flagged" : "trailing space omitted";
+const naming = { falsePositives: "high" };
+const namingEnabled = naming.falsePositives !== "high";
+const vague = { instruction: "Be conservative.", findings: ["extra comma", "rename this local variable"] }; // @vague
+return { asked, criterion, comment, body, flagged, style, naming, namingEnabled, vague };
+`),
     "4.2": program(`
 const asked = "Review src/billing/refund.ts. Show me the hard cases, not the obvious one ten times.";
-const code = "if (!order) return null; // refund missing";
-const shots = [ // @edge
-  { role: "user", content: "Comment: never returns null. Code: return null;" },
-  { role: "assistant", content: "Flag: the comment contradicts the code. Severity high." },
-  { role: "user", content: "Early return used across this repo. Code: if (!order) return null;" },
-  { role: "assistant", content: "Do not flag: early returns are this repo's convention." },
-  { role: "user", content: "Claim: 'see the docs' with no link in the PR." },
-  { role: "assistant", content: "Flag: ask for the link." }
+const examples = [ // @edge
+  { case: "comment says never null, code returns null", decision: "flag", severity: "high" },
+  { case: "claim without a source", decision: "flag", ask: "the url" },
+  { case: "early return used across this repo", decision: "do not flag" }
 ];
-const review = await client.messages.create({
-  max_tokens: 1024,
-  messages: shots.concat([{ role: "user", content: asked + "\\n" + code }])
-});
-const reply = review.content.find((block) => block.type === "text");
-return { asked, reply: reply ? reply.text : "" };
-`, {
-      edge: branch("s42edge", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Do not flag the early return: it follows the repo's convention. The comment-versus-code case is already covered above." }] }
-      ]),
-      repeat: branch("s42repeat", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Flag: the comment contradicts the code. Severity high." }] }
-      ], `
-const asked = "Review src/billing/refund.ts. Show me the hard cases, not the obvious one ten times.";
-const code = "if (!order) return null; // refund missing";
-const obvious = [
-  { role: "user", content: "Comment: never returns null. Code: return null;" },
-  { role: "assistant", content: "Flag: the comment contradicts the code. Severity high." }
-];
-const shots = [].concat(...Array(10).fill(obvious)); // @repeat
-const review = await client.messages.create({
-  max_tokens: 1024,
-  messages: shots.concat([{ role: "user", content: asked + "\\n" + code }])
-});
-const reply = review.content.find((block) => block.type === "text");
-return { asked, reply: reply ? reply.text : "" };
-`)
-    }),
+const repeated = { copies: 10, case: "the obvious null comment" };
+const overused = repeated.copies > examples.length; // @repeat
+const early = examples.find((item) => item.case.indexOf("early return") >= 0);
+const wrong = early && early.decision === "do not flag" ? "early return is a bug" : "";
+return { asked, examples, repeated, overused, early, wrong };
+`),
     "4.3": program(`
 const asked = "Extract invoice 10091. The page has no tax number.";
 const schema = {
@@ -861,81 +776,43 @@ return { asked, schema, out, shapeValid, taxId, lineItemsSum, statedTotal, total
     }),
     "4.4": program(`
 const asked = "Read this invoice and give me the date and the tax.";
-const documentText = "Invoice 10091. Issued 3 March 2026. Total 48.20 USD.";
-const system = "Return the date as YYYY-MM-DD and the tax. Use null when the document does not show a tax.";
-const tools = [{ name: "save_invoice", input_schema: { type: "object", properties: { date: { type: "string" }, tax: { type: ["number", "null"] } }, required: ["date", "tax"] } }];
-const messages = [{ role: "user", content: documentText }];
-const first = await client.messages.create({ max_tokens: 1024, system: system, tools: tools, tool_choice: { type: "tool", name: "save_invoice" }, messages: messages });
-const saved = first.content.find((block) => block.type === "tool_use");
-const parts = saved.input.date.split("-").map(Number);
-const real = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-const dateExists = real.getUTCDate() === parts[2]; // @retry
-let result = saved.input;
-if (!dateExists) {
-  messages.push({ role: "assistant", content: first.content });
-  messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: saved.id, is_error: true, content: saved.input.date + " is not a real date. Read the document again." }] });
-  const second = await client.messages.create({ max_tokens: 1024, system: system, tools: tools, tool_choice: { type: "tool", name: "save_invoice" }, messages: messages }); // @retry
-  result = second.content.find((block) => block.type === "tool_use").input;
-}
-const taxIsInDocument = result.tax === null || documentText.indexOf(String(result.tax)) >= 0; // @invent
-return { asked, date: result.date, tax: result.tax, accepted: taxIsInDocument };
-`, {
-      retry: branch("s44retry", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_44a", name: "save_invoice", input: { date: "2026-02-31", tax: null } }] },
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_44b", name: "save_invoice", input: { date: "2026-03-03", tax: null } }] }
-      ]),
-      invent: branch("s44invent", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_44c", name: "save_invoice", input: { date: "2026-03-03", tax: 4.2 } }] }
-      ])
-    }),
+const documentText = "9 March 2026, total 48.20";
+const months = { january: "01", february: "02", march: "03", april: "04", may: "05", june: "06", july: "07", august: "08", september: "09", october: "10", november: "11", december: "12" };
+const match = documentText.match(/(\\d{1,2}) ([A-Za-z]+) (\\d{4})/);
+const first = { date: match ? match[0] : "", total: Number(documentText.match(/total (\\d+\\.\\d+)/)[1]) };
+const formatError = /^\\d{4}-\\d{2}-\\d{2}$/.test(first.date) ? "" : "date must be YYYY-MM-DD"; // @retry
+const date = match ? match[3] + "-" + months[match[2].toLowerCase()] + "-" + String(match[1]).padStart(2, "0") : "";
+const calculated = first.total;
+const stated = first.total;
+const conflict = calculated !== stated;
+const tax = /tax/i.test(documentText) ? "present" : null;
+const inventedTax = 4.2;
+const accept = tax === null ? null : inventedTax; // @invent
+return { asked, documentText, first, formatError, date, calculated, stated, conflict, tax, inventedTax, accept };
+`),
     "4.5": program(`
 const asked = "Extract 2,000 invoices overnight. Nobody is waiting until morning.";
-const invoices = ["invoice-10417", "invoice-10418", "invoice-10419"]; // stands for the 2,000
-const batch = invoices.map((id) => ({ custom_id: id, params: { max_tokens: 1024, messages: [{ role: "user", content: "Extract the fields of " + id }] } })); // @batch
-const morning = [ // what the batch returned, read the next morning
-  { custom_id: "invoice-10417", type: "succeeded" },
-  { custom_id: "invoice-10418", type: "errored" },
-  { custom_id: "invoice-10419", type: "succeeded" }
-];
-const failed = morning.filter((item) => item.type !== "succeeded").map((item) => item.custom_id);
-const nextBatch = failed.map((id) => ({ custom_id: id, params: { max_tokens: 1024, messages: [{ role: "user", content: "Extract the fields of " + id }] } })); // @slice
-return { asked, batchSize: batch.length, failed, nextBatchSize: nextBatch.length };
-`, {
-      night: branch("s45night", []),
-      pr: branch("s45pr", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Looks good. One issue at line 40: the amount is not checked." }] }
-      ], `
-const asked = "Comment on the PR. A developer is waiting for the answer.";
-const reply = await client.messages.create({ // @sync
-  max_tokens: 1024,
-  messages: [{ role: "user", content: asked }]
-});
-const text = reply.content.find((block) => block.type === "text");
-return { asked, reply: text ? text.text : "" };
-`)
-    }),
+const night = { waiting: false, count: 2000, sample: 20 };
+const nightApi = night.waiting ? "messages.create" : "messages.batches.create"; // @batch
+const failed = ["invoice-08810.pdf"];
+const resent = failed.slice(); // @slice
+const resentAll = resent.length === night.count;
+const merge = { waiting: true, request: "search, then read, then comment" };
+const mergeApi = merge.waiting ? "messages.create" : "messages.batches.create"; // @sync
+return { asked, night, nightApi, failed, resent, resentAll, merge, mergeApi };
+`),
     "4.6": program(`
 const asked = "Review the refund patch. You did not write it. One file at a time.";
-const diff = "+ const refund = order.amount; // no limit check";
-const history = [
-  { role: "user", content: "Write refund() for order 10091, with a limit of 100 USD." },
-  { role: "assistant", content: [{ type: "text", text: "Done. refund() checks the 100 USD limit before it sends the money." }] }
-];
-const same = await client.messages.create({ // @same
-  max_tokens: 1024,
-  messages: history.concat([{ role: "user", content: asked + "\\n" + diff }])
-});
-const fresh = await client.messages.create({ // @fresh
-  max_tokens: 1024,
-  messages: [{ role: "user", content: asked + "\\n" + diff }]
-});
-const sameText = same.content.find((block) => block.type === "text");
-const freshText = fresh.content.find((block) => block.type === "text");
-return { asked, sameSession: sameText ? sameText.text : "", freshSession: freshText ? freshText.text : "" };
-`, { run: [
-  { stop_reason: "end_turn", content: [{ type: "text", text: "Looks correct. The limit is checked." }] },
-  { stop_reason: "end_turn", content: [{ type: "text", text: "The 100 USD limit is not checked before the money is sent." }] }
-] }),
+const author = { remembersWritingIt: true };
+const reviews = !author.remembersWritingIt; // @fresh
+const review = { instance: reviews ? "same" : "new", file: "src/billing/refund.ts" };
+const local = { file: "refund.ts", line: 40, summary: "amount unchecked", confidence: 0.4 };
+const integration = "amount is a number on one side and a string on the other";
+const route = local.confidence < 0.8 ? "human review" : "auto";
+const sameSession = { files: 14, verdict: "Looks consistent.", saw: [review.file] };
+const missed = sameSession.verdict === "Looks consistent." && sameSession.saw.length < sameSession.files ? integration : null; // @wide
+return { asked, author, reviews, review, local, integration, route, sameSession, missed };
+`),
     "5.1": program(`
 const asked = "After 30 turns, the customer asks again: how much was the refund?";
 const caseFacts = { refund: "48.20 USD", order_id: "10091", promised: "2026-04-02" }; // @facts
@@ -957,155 +834,86 @@ return { asked, caseFacts, kept, sent, reply, usesCaseFacts, vague, vagueUsesFac
       run: [{ stop_reason: "end_turn", content: [{ type: "text", text: "The refund is 48.20 USD, promised by 2026-04-02." }] }]
     }),
     "5.2": program(`
-const asked = "Cancel my order. I'm Juan Garcia.";
-const customers = { "Juan Garcia": ["juan.garcia@a.example", "juan.garcia@b.example"] };
-const tools = [{ name: "search_customer" }, { name: "escalate_to_human" }];
-const messages = [{ role: "user", content: asked }];
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const search = first.content.find((block) => block.type === "tool_use" && block.name === "search_customer");
-const found = customers[search.input.name] || []; // @identity
-messages.push({ role: "assistant", content: first.content });
-messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: search.id, content: JSON.stringify(found) }] });
-const second = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const reply = second.content.find((block) => block.type === "text");
-return { asked, found, reply: reply ? reply.text : "" };
-`, {
-      identity: branch("s52identity", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_52a", name: "search_customer", input: { name: "Juan Garcia" } }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "There are two accounts under that name. Which email is yours? I will not cancel until you confirm." }] }
-      ]),
-      policy: branch("s52policy", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_52b", name: "lookup_policy", input: { topic: "price matching" } }] },
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_52c", name: "escalate_to_human", input: { reason: "policy does not cover competitor matching", requested: "match 40 USD" } }] }
-      ], `
-const asked = "Match the competitor price of 40 USD.";
-const policies = { "price matching": "Price adjustments only on our own site." };
-const tools = [{ name: "lookup_policy" }, { name: "escalate_to_human" }];
-const messages = [{ role: "user", content: asked }];
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const lookup = first.content.find((block) => block.type === "tool_use" && block.name === "lookup_policy");
-messages.push({ role: "assistant", content: first.content });
-messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: lookup.id, content: policies[lookup.input.topic] || "no policy found" }] }); // @policy
-const second = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const handoff = second.content.find((block) => block.type === "tool_use" && block.name === "escalate_to_human");
-return { asked, policy: policies["price matching"], handoff: handoff ? handoff.input : null };
-`)
-    }),
+const customer = "Transfer me to a person.";
+const askedHuman = /person|human/.test(customer);
+const handoff = askedHuman ? { reason: "customer asked for a person", order: "10091" } : null;
+const ask = "Match the competitor price of 40 USD.";
+const policy = "price adjustments on our own site only";
+const covers = ask.indexOf("competitor") < 0;
+const policyHandoff = covers ? null : { reason: "policy does not cover competitor matching" }; // @policy
+const matches = ["ana@a.example", "ana@b.example"];
+const picked = matches.length === 1 ? matches[0] : null; // @identity
+const password = { angry: true };
+const action = password.angry ? "reset the password" : "ask them to retry";
+const inventedRule = !covers && !policyHandoff;
+return { customer, askedHuman, handoff, ask, policy, covers, policyHandoff, matches, picked, password, action, inventedRule };
+`),
     "5.3": program(`
 const asked = "Write the report on remote work in 2024. Include the academic papers.";
-const messages = [{ role: "user", content: "Find academic papers on remote work in 2024." }];
-const tools = [{ name: "search_papers" }];
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const call = first.content.find((block) => block.type === "tool_use");
-const failure = { isError: true, errorCategory: "transient", isRetryable: true, description: "search_papers timed out" };
-messages.push({ role: "assistant", content: first.content });
-messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: call.id, is_error: true, content: JSON.stringify(failure) }] });
-const again = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages }); // one local retry
-const second = again.content.find((block) => block.type === "tool_use");
-messages.push({ role: "assistant", content: again.content });
-messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: second.id, is_error: true, content: JSON.stringify(failure) }] });
-const packet = { // @packet
-  failure: "timeout",
-  query: "remote work 2024",
-  partial: ["paper A (2024)", "paper B (2024)"],
+const query = "remote work 2024";
+const attempts = ["timeout", "timeout"];
+const failures = attempts.filter((item) => item === "timeout");
+const toCoordinator = { // @packet
+  failure: failures[failures.length - 1],
+  query: query,
+  partial: ["paper A", "paper B", "paper C"],
   alternative: "company reports index"
 };
-return { asked, attempts: 2, packet: packet };
-`, {
-      packet: branch("s53packet", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_53a", name: "search_papers", input: { query: "remote work 2024" } }] },
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_53b", name: "search_papers", input: { query: "remote work 2024" } }] }
-      ]),
-      hidden: branch("s53hidden", [
-        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_53c", name: "search_papers", input: { query: "remote work 2024" } }] },
-        { stop_reason: "end_turn", content: [{ type: "text", text: "No research exists on this topic." }] }
-      ], `
-const asked = "Write the report on remote work in 2024. Include the academic papers.";
-const messages = [{ role: "user", content: "Find academic papers on remote work in 2024." }];
-const tools = [{ name: "search_papers" }];
-const first = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const call = first.content.find((block) => block.type === "tool_use");
-messages.push({ role: "assistant", content: first.content });
-messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: JSON.stringify([]) }] }); // @hidden
-const reply = await client.messages.create({ max_tokens: 1024, tools: tools, messages: messages });
-const text = reply.content.find((block) => block.type === "text");
-return { asked, reply: text ? text.text : "" };
-`)
-    }),
+const cancelledOthers = toCoordinator.partial.length === 0;
+const hidden = { isError: false, value: [] };
+const badReport = !hidden.isError && hidden.value.length === 0 ? "No research exists on this topic." : ""; // @hidden
+const report = hidden.value.length === 0 ? "no confirmed results; do not invent a conclusion" : hidden.value.join(", ");
+return { asked, query, attempts, toCoordinator, cancelledOthers, hidden, badReport, report };
+`),
     "5.4": program(`
 const asked = "Where is billing state stored? I asked an hour ago and the chat is huge.";
-const scratchpad = [ // @scratch
-  "src/billing/store.ts: billing state lives here",
-  "refunds/validate.ts:42: the limit is 100 USD"
-];
-const manifest = { agent: "explorer", state: { store: "src/billing/store.ts", tests: 2 } }; // @manifest
-const messages = [{ role: "user", content: "Notes from the last session:\\n" + scratchpad.join("\\n") + "\\nManifest: " + JSON.stringify(manifest) + "\\n\\n" + asked }];
-const answer = await client.messages.create({ max_tokens: 1024, messages: messages });
-const text = answer.content.find((block) => block.type === "text");
-return { asked, scratchpad, manifest, reply: text ? text.text : "" };
-`, {
-      scratch: branch("s54scratch", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Billing state is in src/billing/store.ts. The refund limit is 100 USD, at refunds/validate.ts:42." }] }
-      ]),
-      chat: branch("s54chat", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Usually the refund rules live in the controller, so check there first." }] }
-      ], `
-const asked = "Where is billing state stored? I asked an hour ago and the chat is huge.";
-const messages = [{ role: "user", content: asked }];
-const answer = await client.messages.create({ max_tokens: 1024, messages: messages });
-const text = answer.content.find((block) => block.type === "text");
-return { asked, reply: text ? text.text : "" };
-`)
-    }),
+const scratch = { store: "src/billing/store.ts", refund: "processRefund" }; // @scratch
+const tests = ["refund.test.ts", "routes.test.ts"];
+const manifest = { agent: "explorer", state: { store: scratch.store, tests: tests.length } }; // @manifest
+const resumed = manifest;
+const restartedFromZero = resumed == null;
+const onlyInChat = "In a typical React app this would use Redux.";
+const chatIsState = JSON.stringify(resumed).indexOf("Redux") >= 0;
+return { asked, scratch, tests, manifest, resumed, restartedFromZero, onlyInChat, chatIsState };
+`),
     "5.5": program(`
 const asked = "Can we stop reviewing vendor B? Overall accuracy is 97%.";
-const measured = [ // accuracy measured on 200 labeled documents last month
-  { segment: "all documents", accuracy: 0.97 },
-  { segment: "vendor B invoices", accuracy: 0.7 } // @segment
+const overall = 0.97;
+const byType = { "vendor B invoices": 0.7 }; // @segment
+const rows = [
+  { id: "10091", confidence: 0.42, sourcesConflict: false },
+  { id: "10088", confidence: 0.9, sourcesConflict: true },
+  { id: "receipt", confidence: 0.93, sourcesConflict: false }
 ];
-const threshold = 0.9;
-const docs = ["10091", "10088", "receipt-7"];
-const queue = [];
-for (const id of docs) {
-  const turn = await client.messages.create({
-    max_tokens: 512,
-    tools: [{ name: "report_extraction", input_schema: { type: "object", properties: { total: { type: "string" }, confidence: { type: "number" }, sources_conflict: { type: "boolean" } }, required: ["total", "confidence", "sources_conflict"] } }],
-    tool_choice: { type: "tool", name: "report_extraction" },
-    messages: [{ role: "user", content: "Extract the total of document " + id + "." }]
-  });
-  const report = turn.content.find((block) => block.type === "tool_use");
-  if (report.input.confidence < threshold || report.input.sources_conflict) queue.push(id); // @queue
-}
-const stillReview = measured.some((row) => row.accuracy < threshold);
-return { asked, measured, queue, stillReview };
-`, { run: [
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_55a", name: "report_extraction", input: { total: "48.20", confidence: 0.42, sources_conflict: false } }] },
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_55b", name: "report_extraction", input: { total: "48.20", confidence: 0.93, sources_conflict: true } }] },
-  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_55c", name: "report_extraction", input: { total: "12.00", confidence: 0.95, sources_conflict: false } }] }
-] }),
+const threshold = 0.8;
+const queue = rows.filter((row) => row.confidence < threshold || row.sourcesConflict); // @queue
+const globalLooksFine = overall > 0.95;
+const reviewStaysOn = queue.length > 0 || Object.keys(byType).some((name) => byType[name] < threshold);
+return { asked, overall, byType, threshold, queue, globalLooksFine, reviewStaysOn };
+`),
     "5.6": program(`
 const asked = "What is the price per box, and what is the return window?";
-const sources = [ // @gap
-  { name: "Catalog 2026, table 2", date: "2026-03-01", text: "12 USD per box" },
-  { name: "Market report 2022, page 4", date: "2022-11-01", text: "9 USD per box" }
+const sources = [
+  { value: "12 USD per box", date: "2026-03-01", url: "Catalog 2026, table 2" },
+  { value: "9 USD per box", date: "2022-11-01", url: "Market report 2022, page 4" }
 ];
-const context = sources.map((item) => item.name + " (" + item.date + "): " + item.text).join("\\n");
-const system = "Cite the source and date for each figure. If no source says it, say so."; // @both
-const answer = await client.messages.create({
-  max_tokens: 1024,
-  system: system,
-  messages: [{ role: "user", content: asked + "\\n\\nSources:\\n" + context }]
-});
-const text = answer.content.find((block) => block.type === "text");
-return { asked, context, reply: text ? text.text : "" };
-`, {
-      both: branch("s56both", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "Price per box: 12 USD (Catalog 2026, 2026-03-01). The 2022 report says 9 USD, but it is older. Return window: no source says it." }] }
-      ]),
-      silent: branch("s56silent", [
-        { stop_reason: "end_turn", content: [{ type: "text", text: "The price is 9 USD per box. The return window is 30 days." }] }
-      ])
-    }),
+const years = sources.map((item) => item.date.slice(0, 4)).filter((year, index, list) => list.indexOf(year) === index);
+const report = {
+  metric: "price per box",
+  values: sources,
+  pickedSilently: years.length > 1 ? null : sources[0].value,
+  note: years.length > 1 ? "different years, not the same moment" : "" // @both
+};
+const question = "What is the return window?";
+const found = sources.find((item) => item.value.toLowerCase().indexOf("return") >= 0);
+const missing = found ? found.value : "Not in the sources."; // @gap
+const filledFromMemory = Boolean(found);
+const silent = { text: "The price is 12 USD." };
+const dropped = sources.filter((item) => silent.text.indexOf(item.value.split(" ")[0]) < 0).map((item) => item.value);
+const invented = "The return window is 30 days.";
+const sendInvented = missing === "Not in the sources." ? null : invented;
+return { asked, sources, report, question, missing, filledFromMemory, silent, dropped, invented, sendInvented };
+`),
   };
 })();
 
@@ -1135,9 +943,9 @@ CCARF.codeNotes = {
     nohook: "Aquí falta el concepto de la lección. No hay hook: la regla está en el prompt, así que un reembolso de 620 USD puede salir.",
   },
   "1.6": {
-    pass: "Pase por archivo, el concepto de esta lección: cada archivo se revisa solo, sin ver a los demás.",
     chain: "Prompt chaining, el concepto de esta lección: los pasos se conocen antes, y la salida del pase por archivo entra en este pase.",
     adapt: "Descomposición adaptativa, el concepto de esta lección: el plan se arma al ver el legado, no está escrito de antemano.",
+    fixed: "Aquí se usa mal el concepto. Una cadena fija, que no se puede saltar, se impone a un legado cuyos pasos aún no se conocen.",
   },
   "1.7": {
     resume: "Resume, el concepto de esta lección: se nombra el archivo que cambió para releer solo ese, no el repositorio entero.",
@@ -1204,8 +1012,8 @@ CCARF.codeNotes = {
     required: "Aquí el schema obliga tax_id. Como la página no lo trae, el modelo inventa 000000 para cumplir la forma.",
   },
   "4.4": {
-    retry: "El retry con el error concreto, el concepto de esta lección: la fecha 2026-02-31 no existe, y ese error va en el tool_result de la siguiente vuelta.",
-    invent: "No aceptar lo que no está en el documento, el concepto de esta lección: el impuesto 4.2 no aparece en la factura, así que no entra.",
+    retry: "El retry con el error concreto, el concepto de esta lección: la fecha no es YYYY-MM-DD, y esa frase guía la corrección.",
+    invent: "No inventar en el retry, el concepto de esta lección: el impuesto no está en el documento, así que no se acepta un valor sacado de la nada.",
   },
   "4.5": {
     batch: "Message Batches, el concepto de esta lección: nadie espera hasta la mañana, así que las 2.000 facturas no van por una llamada síncrona.",
@@ -1213,8 +1021,8 @@ CCARF.codeNotes = {
     sync: "Llamada síncrona, el concepto de esta lección: hay alguien esperando el comentario del PR, así que no puede ir en el lote de la noche.",
   },
   "4.6": {
-    same: "Misma sesión, el concepto de esta lección: quien escribió el parche recuerda haberlo escrito y tiende a confirmarlo.",
-    fresh: "Otra instancia, el concepto de esta lección: revisa solo el diff y no comparte el razonamiento del autor.",
+    fresh: "Otra instancia, el concepto de esta lección: quien escribió el parche recuerda haberlo escrito y tiende a confirmarlo.",
+    wide: "Un pase que no parte el trabajo, el concepto de esta lección: catorce archivos juntos no ven el cruce entre un número y un string.",
   },
   "5.1": {
     facts: "Case facts, el concepto de esta lección: 48.20 USD va literal en cada prompt, fuera del resumen.",
